@@ -1,0 +1,566 @@
+<!-- Файл: static/index.html -->
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <title>SQLUntangler — Интерактивный распутыватель SQL</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-icon">🧶</span>
+      <span class="brand-name">SQLUntangler</span>
+      <select id="top-dialect-select"
+              onchange="App.changeDialect(this.value)"
+              title="Выберите диалект входного SQL (парсинг, функции и форматирование; локальный расчёт строк выполняется в песочнице DuckDB)"
+              style="padding:3px 9px; border-radius:999px; border:1.5px solid var(--accent); background:var(--bg-subtle); color:var(--text-main); font-size:12px; font-weight:700; cursor:pointer;">
+        <option value="postgres">🐘 Диалект входного SQL: PostgreSQL / Greenplum</option>
+        <option value="clickhouse">⚡ Диалект входного SQL: ClickHouse</option>
+        <option value="oracle">🔴 Диалект входного SQL: Oracle</option>
+        <option value="snowflake">❄️ Диалект входного SQL: Snowflake</option>
+        <option value="tsql">🟦 Диалект входного SQL: MS SQL (T-SQL)</option>
+        <option value="bigquery">☁️ Диалект входного SQL: BigQuery</option>
+        <option value="spark">🔥 Диалект входного SQL: Spark / Databricks</option>
+        <option value="trino">⚡ Диалект входного SQL: Trino / Presto</option>
+        <option value="duckdb">🦆 Диалект входного SQL: DuckDB</option>
+      </select>
+    </div>
+
+    <nav class="tabs-nav">
+      <button class="tab-btn active" id="tab-btn-task" onclick="App.switchTab('task')">
+        📥 1. Скрипт и содержание
+      </button>
+      <button class="tab-btn" id="tab-btn-graph" onclick="App.switchTab('graph')">
+        🧶 2. Распутыватель (Граф)
+      </button>
+      <button class="tab-btn" id="tab-btn-diff" onclick="App.switchTab('diff')">
+        ⚖️ 3. Diff и Финал
+      </button>
+    </nav>
+
+    <div class="topbar-actions">
+      <button id="btn-lang-toggle" onclick="I18n.toggleLang()" title="Переключить язык / Switch language" style="display: none; font-weight:800;">
+        🇷🇺 RU
+      </button>
+      <button onclick="App.toggleTheme()" id="theme-btn">🌙 Тёмная тема</button>
+    </div>
+  </header>
+
+  <div id="toast-box" class="toast-hidden"></div>
+  <div id="loading-overlay" class="loading-overlay">
+    <div class="loading-card">
+      <div class="loading-spinner"></div>
+      <span id="loading-overlay-text">⏳ Построение графа и расчёт в DuckDB...</span>
+    </div>
+  </div>
+  <div id="col-autocomplete-popup" class="autocomplete-popup" style="display:none;"></div>
+  <div id="pred-history-tooltip" class="pred-tooltip" style="display:none;"></div>
+
+  <!-- Модальное окно настроек форматирования SQL (Быстрые пресеты + Детальные параметры + Live Preview) -->
+  <div id="fmt-modal-backdrop" class="modal-backdrop" style="display:none;">
+    <div class="modal-card" style="width:1060px; max-width:96vw; max-height:90vh; display:flex; flex-direction:column; gap:12px;">
+      <div class="card-head-row" style="border-bottom:1px solid var(--border); padding-bottom:8px;">
+        <h3>⚙️ Настройки форматирования SQL</h3>
+        <button onclick="App.closeFormatModal()">✖</button>
+      </div>
+
+      <!-- Уровень 1: Быстрые пресеты (в 1 клик) -->
+      <div style="background:var(--bg-subtle); border:1px solid var(--border); border-radius:8px; padding:10px 12px;">
+        <div style="font-size:12px; font-weight:800; color:var(--text-muted); margin-bottom:8px;">
+          ⚡ Быстрые пресеты (в 1 клик):
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:8px;">
+          <button type="button" id="fmt-preset-btn-river" class="seg-btn active"
+                  onclick="App.selectFormatPreset('river')"
+                  style="padding:7px 10px; text-align:left; border:1px solid var(--border); border-radius:6px;">
+            <div style="font-weight:800; font-size:12.5px;">🌊 Река (По умолчанию)</div>
+            <div class="muted-note" style="font-size:11px;">Правый край под SELECT, лесенка CASE, до 100 симв.</div>
+          </button>
+          <button type="button" id="fmt-preset-btn-classic_ide" class="seg-btn"
+                  onclick="App.selectFormatPreset('classic_ide')"
+                  style="padding:7px 10px; text-align:left; border:1px solid var(--border); border-radius:6px;">
+            <div style="font-weight:800; font-size:12.5px;">📐 Классический IDE</div>
+            <div class="muted-note" style="font-size:11px;">Левый край, UPPERCASE, поля и ON с отступом +4</div>
+          </button>
+          <button type="button" id="fmt-preset-btn-dbt_leading" class="seg-btn"
+                  onclick="App.selectFormatPreset('dbt_leading')"
+                  style="padding:7px 10px; text-align:left; border:1px solid var(--border); border-radius:6px;">
+            <div style="font-weight:800; font-size:12.5px;">🧱 Стиль dbt / Leading Comma</div>
+            <div class="muted-note" style="font-size:11px;">Запятые в начале строки (, col), левый край</div>
+          </button>
+          <button type="button" id="fmt-preset-btn-compact" class="seg-btn"
+                  onclick="App.selectFormatPreset('compact')"
+                  style="padding:7px 10px; text-align:left; border:1px solid var(--border); border-radius:6px;">
+            <div style="font-weight:800; font-size:12.5px;">🗜️ Компактный</div>
+            <div class="muted-note" style="font-size:11px;">Простые списки и JOIN ON в одну строку</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Уровень 2: Детальные настройки слева + Живой предпросмотр (Live Preview) справа -->
+      <div style="display:grid; grid-template-columns:1.1fr 1fr; gap:14px; flex:1; overflow:hidden; min-height:360px;">
+        <div style="overflow-y:auto; padding-right:6px;">
+          <div style="font-size:12px; font-weight:800; color:var(--text-muted); margin-bottom:8px;">
+            🎛️ Детальные параметры форматирования:
+          </div>
+          <div class="form-grid" style="grid-template-columns:1fr 220px; gap:8px 10px; align-items:center; font-size:12.5px;">
+            <label>1. Выравнивание основных ключевых слов:</label>
+            <select id="fmt-align-mode" onchange="App.onFormatControlChange()">
+              <option value="right_column">По правому краю под SELECT («Река»)</option>
+              <option value="left_standard">По левому краю (Стандарт)</option>
+            </select>
+
+            <label>2. Регистр ключевых слов:</label>
+            <select id="fmt-kw-case" onchange="App.onFormatControlChange()">
+              <option value="lower">lowercase (select)</option>
+              <option value="upper">UPPERCASE (SELECT)</option>
+            </select>
+
+            <label>3. Регистр идентификаторов (таблиц/полей):</label>
+            <select id="fmt-ident-case" onchange="App.onFormatControlChange()">
+              <option value="lower">lowercase</option>
+              <option value="preserve">Не менять (как в исходнике)</option>
+              <option value="upper">UPPERCASE</option>
+            </select>
+
+            <label>4. Положение запятых в SELECT / GROUP BY:</label>
+            <select id="fmt-comma-style" onchange="App.onFormatControlChange()">
+              <option value="trailing">В конце строки (a,)</option>
+              <option value="leading">В начале строки (, b)</option>
+            </select>
+
+            <label>5. Перенос полей SELECT:</label>
+            <select id="fmt-select-wrap" onchange="App.onFormatControlChange()">
+              <option value="smart">Умный (простые в строку, вычисления с новой)</option>
+              <option value="always_newline">Всегда каждое поле с новой строки</option>
+            </select>
+
+            <label>6. Первое поле после SELECT:</label>
+            <select id="fmt-select-first-nl" onchange="App.onFormatControlChange()">
+              <option value="same_line">На той же строке (select a,)</option>
+              <option value="newline">С новой строки (select ↵ a,)</option>
+            </select>
+
+            <label>7. Выравнивание ON в JOIN:</label>
+            <select id="fmt-join-on-align" onchange="App.onFormatControlChange()">
+              <option value="under_join">Под словом JOIN (n под n)</option>
+              <option value="indent_4">С фиксированным отступом (+4 пробела)</option>
+              <option value="inline">На одной строке с JOIN</option>
+            </select>
+
+            <label>8. Стиль CASE WHEN:</label>
+            <select id="fmt-case-style" onchange="App.onFormatControlChange()">
+              <option value="staircase">Лесенка (when +2, then +4, end +1)</option>
+              <option value="flat">Плоский (when +2, then в строку, end +0)</option>
+            </select>
+
+            <label>9. Поля GROUP BY / ORDER BY при переносе:</label>
+            <select id="fmt-group-order-align" onchange="App.onFormatControlChange()">
+              <option value="under_cols">Друг под другом после BY</option>
+              <option value="indent_4">С отступом +4 пробела</option>
+            </select>
+
+            <label>10. Отступ CTE и макс. длина строки:</label>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <select id="fmt-cte-indent" onchange="App.onFormatControlChange()" title="Отступ тела запроса внутри CTE (пробелов)" style="flex:1;">
+                <option value="2">CTE: 2 пр.</option>
+                <option value="4">CTE: 4 пр.</option>
+                <option value="6" selected>CTE: 6 пр.</option>
+              </select>
+              <input type="number" id="fmt-max-len" value="100" min="80" max="200" step="10"
+                     oninput="App.onFormatControlChange()"
+                     title="Макс. длина компактной строки (80..200)"
+                     style="width:82px;" />
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--border); border-radius:8px; background:var(--bg-subtle);">
+          <div class="card-head-row" style="padding:6px 12px; border-bottom:1px solid var(--border);">
+            <span style="font-size:12px; font-weight:800;">👁️ Живой предпросмотр (Live Preview)</span>
+            <span id="fmt-preview-preset-badge" class="badge-pill">🌊 Река</span>
+          </div>
+          <pre id="fmt-live-preview-box" class="full-script-pre" style="margin:0; flex:1; overflow:auto; border:none; border-radius:0; font-size:12px; line-height:1.45; padding:10px 12px;"></pre>
+        </div>
+      </div>
+
+      <div class="card-head-row" style="justify-content:flex-end; border-top:1px solid var(--border); padding-top:8px;">
+        <button onclick="App.closeFormatModal()">Отмена</button>
+        <button class="btn-primary" onclick="App.applyFormatSettings()">✨ Применить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно конструктора структуры и данных (CREATE + INSERT) -->
+  <div id="mock-gen-backdrop" class="modal-backdrop" style="display:none;">
+    <div class="modal-card" style="width:960px; max-width:96vw; height:82vh;">
+      <div class="card-head-row" style="border-bottom:1px solid var(--border); padding-bottom:8px;">
+        <h3>🎲 Конструктор входных таблиц и тестовых данных (CREATE TABLE + INSERT)</h3>
+        <div style="display:flex; gap:8px;">
+          <button class="btn-primary" onclick="MockGenModal.saveAllTablesToScript()">💾 Сохранить ВСЕ таблицы в скрипт</button>
+          <button onclick="MockGenModal.close()">✖ Отменить изменения и закрыть</button>
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:255px 1fr; gap:14px; flex:1; overflow:hidden;">
+        <div id="mock-tables-list" class="outline-list" style="border-right:1px solid var(--border); padding-right:10px;"></div>
+        <div id="mock-table-editor" style="display:flex; flex-direction:column; gap:10px; overflow:hidden;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ВКЛАДКА 1: SQL-РЕДАКТОР С ПОДСВЕТКОЙ, МУЛЬТИКУРСОРОМ И УМНЫМ ПОИСКОМ -->
+  <section class="tab-pane active" id="pane-task">
+    <div class="task-grid">
+      <div class="panel-card" id="editor-main-panel">
+        <div class="card-head-row" style="flex-wrap:wrap; gap:8px;">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <h3>📝 SQL-редактор задачи</h3>
+            <span id="editor-readonly-badge" class="badge-pill" style="display:none; background:var(--yellow-bg); color:var(--yellow); border-color:var(--yellow); font-weight:800;">
+              🔒 Зафиксировано (Read-Only)
+            </span>
+          </div>
+
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <button id="btn-edit-initial-sql"
+                    style="display:none; border-color:var(--accent); color:var(--accent); font-weight:700;"
+                    onclick="EditorTab.unlockAndResetGraph()"
+                    title="Разблокировать редактор и сбросить все изменения на графе к начальному SQL">
+              ✏️ Редактировать начальное условие
+            </button>
+            <button id="btn-clear-all-task"
+                    class="btn-danger"
+                    style="display:none;"
+                    onclick="App.clearWorkspace()"
+                    title="Полностью очистить SQL-код, граф и отчёты">
+              🗑️ Очистить всё
+            </button>
+
+            <button class="btn-primary" id="btn-apply-go-graph" onclick="EditorTab.syncAndGoToGraph()">
+              🧶 Применить и перейти к Графу ➔
+            </button>
+          </div>
+        </div>
+
+        <div class="search-bar">
+          <span>🔍</span>
+          <input id="ed-find-inp" placeholder="Найти в коде..."
+                 autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+                 oninput="EditorTab.onSearchQueryChange()"
+                 onkeydown="if(event.key==='Enter'){event.preventDefault();EditorTab.stepSearch(event.shiftKey?-1:1);}" />
+          <label class="chk-pill" title="Искать с помощью регулярных выражений">
+            <input type="checkbox" id="ed-regex-chk" onchange="EditorTab.onSearchQueryChange()" />
+            <code>.*</code> RegEx
+          </label>
+          <button onmousedown="event.preventDefault()" onclick="EditorTab.stepSearch(-1)" title="Предыдущее совпадение (Shift+Enter)">◀</button>
+          <span class="badge-pill" id="ed-match-count" style="min-width:58px; justify-content:center;">0 / 0</span>
+          <button onmousedown="event.preventDefault()" onclick="EditorTab.stepSearch(1)" title="Следующее совпадение (Enter)">▶</button>
+
+          <span class="toolbar-divider">|</span>
+          <input id="ed-replace-inp" class="ed-mut-inp" placeholder="Заменить на..."
+                 autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+          <button class="ed-mut-btn" onmousedown="event.preventDefault()" onclick="EditorTab.replaceCurrent()" title="Заменить текущее совпадение">Заменить</button>
+          <button class="ed-mut-btn" onmousedown="event.preventDefault()" onclick="EditorTab.replaceAll()" title="Заменить все совпадения">Заменить все</button>
+        </div>
+
+        <div class="sql-toolbar" id="editor-edit-toolbar">
+          <button class="ed-mut-btn" onmousedown="event.preventDefault()" onclick="EditorTab.undo()" title="Отменить (Ctrl+Z)">↩️ Undo</button>
+          <button class="ed-mut-btn" onmousedown="event.preventDefault()" onclick="EditorTab.redo()" title="Повторить (Ctrl+Y)">↪️ Redo</button>
+          <span class="toolbar-divider">|</span>
+
+          <div class="btn-split-group">
+            <button onmousedown="event.preventDefault()" onclick="EditorTab.formatSql()" class="split-main ed-mut-btn" title="Форматировать выделенный фрагмент SQL (Ctrl+A для всего скрипта)">
+              ✨ Формат
+            </button>
+            <button onmousedown="event.preventDefault()" onclick="App.openFormatModal()" class="split-gear ed-mut-btn" title="Настройки правил форматирования">
+              ⚙️
+            </button>
+          </div>
+
+          <button class="ed-mut-btn" onmousedown="event.preventDefault()" onclick="EditorTab.toggleComment()" title="Закомментировать / раскомментировать строки (Ctrl+/)">
+            💬 --Коммент
+          </button>
+          <button class="ed-mut-btn btn-purple" onmousedown="event.preventDefault()" onclick="EditorTab.openMockModalGuard()" title="Настроить данные сразу по всем входным таблицам">
+            🎲 Данные (CREATE / INSERT)
+          </button>
+
+          <span class="toolbar-divider">|</span>
+          <button type="button" id="btn-open-synth-reports"
+                  onmousedown="event.preventDefault()"
+                  onclick="MockGenModal.openSynthReportsModal()"
+                  title="Просмотреть сохранённые отчёты и пошаговые размышления обратного синтезатора данных">
+            🧠 Отчёты синтеза <span id="synth-reports-count-badge" class="badge-pill" style="margin-left:4px;">0</span>
+          </button>
+          <input type="file" id="inp-load-test-file" accept=".sql,.txt" style="display:none;" onchange="EditorTab.onTestFileSelected(event)" />
+
+          <span class="badge-pill" id="multicursor-badge" style="display:none; color:var(--accent); border-color:var(--accent);"></span>
+          <button id="multicursor-seq-btn" class="btn-primary ed-mut-btn" style="display:none;"
+                  onmousedown="event.preventDefault()"
+                  onclick="EditorTab.fillMultiCursorSequence()"
+                  title="Подставить последовательность 1, 2, 3... во все активные курсоры">
+            🔢 Заполнить 1..N
+          </button>
+        </div>
+
+        <!-- 3-й тулбар: Заметка / Описание к активному проекту (сворачивается в 1 строку) -->
+        <div class="proj-note-toolbar" id="proj-note-toolbar">
+          <div class="proj-note-header-row">
+            <span class="proj-note-label" onclick="ProjectSidebar.toggleNoteExpanded()">📝 <b>Заметка:</b></span>
+            <input id="proj-desc-single-inp"
+                   class="proj-desc-single-inp"
+                   placeholder="Добавьте короткое описание или контекст задачи к этому проекту..."
+                   autocomplete="off"
+                   oninput="ProjectSidebar.onDescriptionInput(this.value)" />
+            <button type="button" class="btn-icon proj-note-toggle-btn" id="proj-note-toggle-btn"
+                    onclick="ProjectSidebar.toggleNoteExpanded()"
+                    title="Развернуть заметку в многострочное поле / свернуть в одну строку">
+              ▾ Развернуть
+            </button>
+          </div>
+          <textarea id="proj-desc-multi-inp"
+                    class="proj-desc-multi-inp"
+                    style="display:none;"
+                    rows="4"
+                    placeholder="Подробная заметка к проекту (контекст инцидента, гипотезы, ссылки на витрины)..."
+                    oninput="ProjectSidebar.onDescriptionInput(this.value)"></textarea>
+        </div>
+
+        <div class="code-editor-container" id="editor-wrap">
+          <button id="floating-del-stmt-btn" class="floating-del-btn" style="display:none;"
+                  onclick="EditorTab.deleteActiveOutlineBlock(event)">
+            🗑️ Удалить выделенный блок
+          </button>
+          <pre id="sql-highlight-backdrop" class="sql-backdrop" aria-hidden="true"></pre>
+          <textarea id="inp-batch-sql" class="sql-textarea-overlay" spellcheck="false" wrap="off"
+                    oninput="EditorTab.onInput()"
+                    onscroll="EditorTab.syncBackdropScroll()"
+                    onkeydown="EditorTab.onKeyDown(event)"
+                    onkeyup="EditorTab.syncOutlineHighlightByCursor()"
+                    onclick="EditorTab.syncOutlineHighlightByCursor()"
+                    placeholder="-- Вставьте сюда SQL..."></textarea>
+        </div>
+      </div>
+
+      <div id="outline-sidebar-splitter" class="v-splitter project-sidebar-splitter">
+        <button type="button" id="outline-splitter-toggle-btn" class="proj-splitter-toggle-btn"
+                onclick="ProjectSidebar.toggleOutlineCollapse(event)"
+                title="Скрыть панель содержания вправо">
+          &gt;
+        </button>
+      </div>
+
+      <div class="panel-card outline-sidebar-panel" id="outline-sidebar-panel">
+        <div class="card-head-row">
+          <h3>🧭 Содержание (Клик ➔ Центр, Drag&Drop ➔ Порядок)</h3>
+          <span class="badge-pill" id="outline-count-badge">0 блоков</span>
+        </div>
+        <div id="workspace-outline-list" class="outline-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ВКЛАДКА 2: РАСПУТЫВАТЕЛЬ + ВСТРОЕННЫЙ СЫЩИК НАД ГРАФОМ -->
+  <section class="tab-pane" id="pane-graph">
+    <div class="detective-top-bar">
+      <span>🕵️ <b>Сыщик:</b></span>
+      <select id="graph-det-mode" onchange="GraphTab.onDetectiveModeChange()">
+        <option value="why_no_data">1. Определить, почему нет данных в таблице ...</option>
+        <option value="why_duplicates">2. Определить, почему в таблице ... дубли для PK ...</option>
+        <option value="why_row_present">3. Определить, почему запись в таблице ... прошла для условия ...</option>
+        <option value="static_bottlenecks">4. Статический поиск узких мест в таблице ... (без данных)</option>
+      </select>
+
+      <span>Таблица:</span>
+      <select id="graph-det-table" onchange="GraphTab.onDetectiveTableChange()"></select>
+
+      <span id="graph-det-cond-label">для условия:</span>
+      <input id="graph-det-cond" placeholder="например: order_id = 102"
+             autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+             onkeydown="if(event.key==='Enter'){event.preventDefault();GraphTab.runGraphDetective();}" />
+
+      <button class="btn-primary" onclick="GraphTab.runGraphDetective()">🚀 Найти причину</button>
+      <button id="graph-det-clear-btn" style="display:none;" onclick="GraphTab.clearGraphDetective()">✖ Сбросить подсветку</button>
+      <button id="graph-audit-compact-btn"
+              style="display:none; background:var(--yellow-bg); color:var(--yellow); border:1.5px solid var(--yellow); font-weight:800; margin-left:auto;"
+              onclick="GraphTab.toggleAuditHighlights()"
+              title="Показать найденные архитектурные риски запроса на графе">
+        ⚠️ Риски
+      </button>
+    </div>
+
+    <!-- Плашка вердикта Сыщика (появляется после запуска расследования, справа кнопка «💾 Сохранить отчёт») -->
+    <div id="graph-det-verdict-banner" class="detective-verdict-banner" style="display:none;"></div>
+
+    <div class="graph-workspace" id="graph-workspace">
+      <div class="graph-left-col" id="graph-left-col">
+        <div id="canvas-wrap">
+          <div class="floating-toolbar">
+            <button onclick="GraphTab.zoomGraph(-0.15)">➖</button>
+            <span id="zoom-label" class="zoom-badge">100%</span>
+            <button onclick="GraphTab.zoomGraph(0.15)">➕</button>
+            <button onclick="GraphTab.resetZoom()">⟲ 100%</button>
+
+            <div class="graph-gear-wrap">
+              <button onclick="App.toggleGraphGearMenu(event)" title="Настройки вида графа (алгоритм укладки и стиль линий)">
+                ⚙️
+              </button>
+              <div id="graph-gear-popover" class="graph-gear-popover" onclick="event.stopPropagation()">
+                <label>
+                  <span>Алгоритм укладки карточек:</span>
+                  <select id="layout-algo-select" onchange="App.setLayoutAlgo(this.value)">
+                    <option value="boxes" selected>📦 Блоки (По умолчанию)</option>
+                    <option value="lanes">🛤️ Дорожки (Swimlanes)</option>
+                    <option value="sugiyama">🕸️ Сугияма</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Стиль линий связей:</span>
+                  <select id="edge-style-select" onchange="GraphCanvas.setEdgeStyle(this.value)">
+                    <option value="orthogonal" selected>📐 Квадратные Airflow (90°)</option>
+                    <option value="metro">🚇 Схема метро (45°)</option>
+                    <option value="bezier">🌊 Кривые Безье</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <button onclick="GraphTab.beautifyLayout()" title="Сбросить ручное перетаскивание карточек и заново красиво уложить граф">
+              ✨ Авто-укладка
+            </button>
+
+            <span class="toolbar-divider">|</span>
+
+            <!-- Пункт 5: кнопки направления скрыты, но сохранены в DOM -->
+            <span class="toolbar-divider" style="display:none;">|</span>
+            <div class="seg-group" style="display:none;">
+              <button class="seg-btn active" id="dir-btn-LR" onclick="App.setLayoutDir('LR')">➡ Слева-направо</button>
+              <button class="seg-btn" id="dir-btn-TB" onclick="App.setLayoutDir('TB')">⬇ Сверху-вниз</button>
+            </div>
+
+            <span class="toolbar-divider">|</span>
+            <label class="chk-pill">
+              <input type="checkbox" id="chk-group-cte-box" checked onchange="GraphTab.render()" />
+              📦 Рамки CTE
+            </label>
+            <button class="btn-primary" onclick="GraphTab.weaveAll()">🧶 Сплести в один SQL</button>
+            <button onclick="GraphTab.unrollAll()">✂️ Расплести все CTE</button>
+            <button onclick="GraphTab.undoLastAction()" title="Отменить последнее действие на графе">↩️ Undo</button>
+
+            <span class="toolbar-divider">|</span>
+            <button onclick="GraphTab.toggleCollapseAllCards()" id="btn-collapse-all-cards" title="Свернуть или развернуть все карточки таблиц до шапки">
+              🔽 Свернуть карточки
+            </button>
+            <button onclick="GraphTab.toggleCollapseAllClusters()" id="btn-collapse-all-clusters" title="Свернуть все фиолетовые блоки CTE внутрь их главных таблиц">
+              📦 Свернуть WITH-блоки
+            </button>
+          </div>
+
+          <div id="canvas-inner">
+            <div id="cte-clusters-layer"></div>
+            <svg id="edges-svg"></svg>
+            <div id="nodes-layer"></div>
+          </div>
+        </div>
+
+        <div class="h-splitter" id="graph-log-splitter"></div>
+
+        <div class="graph-log-panel" id="graph-log-panel">
+          <div class="card-head-row" style="padding:4px 10px; border-bottom:1px solid var(--border); background:var(--bg-subtle);">
+            <span class="sec-title">📜 Журнал изменений на графе (история переносов и правок)</span>
+            <button onclick="GraphTab.undoLastAction()">↩️ Отменить последний шаг</button>
+          </div>
+          <div id="graph-history-list" class="graph-history-list"></div>
+        </div>
+      </div>
+
+      <div class="v-splitter" id="graph-splitter"></div>
+
+      <aside class="inspector-panel" id="inspector-panel">
+        <div class="inspector-sec" id="inspector-top-sec">
+          <div class="card-head-row" style="flex-shrink:0;">
+            <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+              <span class="sec-title" id="insp-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">📄 Узел</span>
+              <button type="button" id="insp-focus-node-btn" class="btn-icon"
+                      style="display:none; padding:2px 6px; font-size:12px; border:1px solid var(--accent); color:var(--accent); border-radius:6px; flex-shrink:0;"
+                      onclick="InspectorTab.focusSelectedNodeOnGraph()"
+                      title="Центрировать граф на этом узле (как прицел Select Opened File в PyCharm)">
+                🎯
+              </button>
+            </div>
+            <div class="seg-group">
+              <button class="seg-btn active" id="insp-mode-sql" onclick="InspectorTab.setMode('sql')">✏️ Код узла</button>
+              <button class="seg-btn" id="insp-mode-cols" onclick="InspectorTab.setMode('cols')">🎛️ Поля SELECT</button>
+              <button class="seg-btn" id="insp-mode-diff" onclick="InspectorTab.setMode('diff')">Было ⇄ Стало</button>
+            </div>
+          </div>
+          <div id="insp-code-host" class="insp-scroll-box"></div>
+        </div>
+
+        <div class="h-splitter" id="insp-h-splitter"></div>
+
+        <div class="inspector-data" id="inspector-bottom-sec">
+          <div class="card-head-row" style="flex-shrink:0; margin-bottom:6px;">
+            <span class="sec-title" id="insp-data-title">🦆 Данные узла в DuckDB</span>
+            <span class="badge-pill" id="insp-data-mode-pill">Текущие</span>
+          </div>
+          <div id="insp-data-grid" class="insp-scroll-box"></div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ВКЛАДКА 3: DIFF И ОТЧЁТЫ СЫЩИКА -->
+  <section class="tab-pane" id="pane-diff">
+    <div class="diff-page-wrap">
+      <div class="diff-toolbar">
+        <div class="seg-group">
+          <button class="seg-btn" id="diff-mode-orig" onclick="DiffTab.setMode('orig')">
+            🕰️ Как было (Исходный скрипт)
+          </button>
+          <button class="seg-btn active" id="diff-mode-sbs" onclick="DiffTab.setMode('sbs')">
+            ⚖️ Было ⇄ Стало (SQL)
+          </button>
+          <button class="seg-btn" id="diff-mode-data" onclick="DiffTab.setMode('data')">
+            🦆 Было ⇄ Стало (Данные)
+          </button>
+          <button class="seg-btn" id="diff-mode-final" onclick="DiffTab.setMode('final')">
+            📄 Финальный скрипт
+          </button>
+          <button class="seg-btn" id="diff-mode-reports" onclick="DiffTab.setMode('reports')">
+            🕵️ Отчёты сыщика <span id="diff-reports-count-badge" class="badge-pill" style="margin-left:4px;">0</span>
+          </button>
+        </div>
+
+        <label class="chk-pill" id="lbl-diff-hide-ddl">
+          <input type="checkbox" id="chk-diff-hide-ddl" onchange="DiffTab.render()" />
+          🙈 Скрыть данные (CREATE TABLE / INSERT) — показывать только логику расчёта
+        </label>
+      </div>
+
+      <div id="diff-view-host" class="diff-view-host"></div>
+    </div>
+  </section>
+
+  <script src="/static/js/core/i18n.js"></script>
+  <script src="/static/js/core/i18n_1_patterns.js"></script>
+  <script src="/static/js/core/i18n_2_workspace.js"></script>
+  <script src="/static/js/core/i18n_3_mock_synth.js"></script>
+  <script src="/static/js/core/i18n_4_graph_insp.js"></script>
+  <script src="/static/js/core/i18n_5_detective_diff.js"></script>
+  <script src="/static/js/core/app_core.js"></script>
+  <script src="/static/js/core/project_sidebar.js"></script>
+  <script src="/static/js/core/project_tree_ops.js"></script>
+  <script src="/static/js/tabs/editor_tab.js"></script>
+  <script src="/static/js/tabs/editor_search_io.js"></script>
+  <script src="/static/js/tabs/editor_outline.js"></script>
+  <script src="/static/js/graph/graph_detective.js"></script>
+  <script src="/static/js/graph/graph_canvas.js"></script>
+  <script src="/static/js/graph/graph_tab.js"></script>
+  <script src="/static/js/tabs/inspector_tab.js"></script>
+  <script src="/static/js/tabs/diff_tab.js"></script>
+  <script src="/static/js/tabs/multicursor.js"></script>
+  <script src="/static/js/tabs/mock_gen_modal.js"></script>
+  <script src="/static/js/tabs/mock_paste_parser.js"></script>
+  <script src="/static/js/tabs/mock_reverse_review.js"></script>
+</body>
+</html>

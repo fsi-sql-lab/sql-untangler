@@ -1,0 +1,810 @@
+// Файл: static/js/graph/graph_tab.js
+// Отвечает за рендер карточек узлов, пилюль условий (с чекбоксом временного отключения),
+// цветных ореолов карточек-источников при клике по алиасам, автоаудит рисков запроса и журнал истории.
+// Защищён от потери графа при сетевых сбоях и ошибках API (_applyGraphStateResponse).
+
+window.GraphTab = {
+  zoom: 1.0,
+  manualPositions: {},
+  collapsedCards: {},
+  collapsedClusters: {},
+  showAuditHighlights: true,
+  focusedSubgraphNodeId: null,
+
+  _isValidGraphState(res) {
+    return Boolean(
+      res &&
+      typeof res === "object" &&
+      !res.error &&
+      res.nodes &&
+      typeof res.nodes === "object" &&
+      !Array.isArray(res.nodes)
+    );
+  },
+
+  _applyGraphStateResponse(res, opts = {}) {
+    if (!this._isValidGraphState(res)) {
+      const errMsg = (res && res.error) ? res.error : "Не удалось обновить граф (ответ сервера не содержит узлов).";
+      App.showToast("⛔ " + errMsg);
+      return false;
+    }
+    if (opts.resetManualPositions) {
+      this.manualPositions = {};
+    }
+    App.state = res;
+    if (opts.selectedNodeId && res.nodes[opts.selectedNodeId]) {
+      App.selectedNodeId = opts.selectedNodeId;
+    }
+    if (opts.showLastLog && res.last_log) {
+      App.showToast(res.last_log);
+    }
+    App.renderAll();
+    return true;
+  },
+
+  toggleSubgraphFocus(e, nodeId) {
+    if (e) e.stopPropagation();
+    this.focusedSubgraphNodeId = this.focusedSubgraphNodeId === nodeId ? null : nodeId;
+    App.selectedNodeId = nodeId;
+    if (window.GraphDetective) {
+      GraphDetective.lockedTargetTable = nodeId;
+      const tblSel = document.getElementById("graph-det-table");
+      if (tblSel) tblSel.value = nodeId;
+      const inp = document.getElementById("graph-det-cond") || document.getElementById("graph-det-input");
+      if (inp) inp.value = "";
+      GraphDetective.syncBarUI();
+    }
+    this.render();
+    if (window.InspectorTab) InspectorTab.render();
+  },
+
+  _computeConnectedSubgraph(startNid, edges) {
+    const connected = new Set([startNid]);
+    let qUp = [startNid];
+    while (qUp.length) {
+      const cur = qUp.shift();
+      for (const e of edges) {
+        if (e.to === cur && !connected.has(e.from)) {
+          connected.add(e.from);
+          qUp.push(e.from);
+        }
+      }
+    }
+
+    let qDown = [startNid];
+    while (qDown.length) {
+      const cur = qDown.shift();
+      for (const e of edges) {
+        if (e.from === cur && !connected.has(e.to)) {
+          connected.add(e.to);
+          qDown.push(e.to);
+        }
+      }
+    }
+    return connected;
+  },
+
+  initEvents() {
+    GraphCanvas.initEvents(document.getElementById("canvas-wrap"));
+  },
+
+  toggleAuditHighlights() {
+    this.showAuditHighlights = !this.showAuditHighlights;
+    this.render();
+  },
+
+  onDetectiveModeChange() { GraphDetective.onModeChange(); },
+  onDetectiveTableChange() { GraphDetective.onTableChange(); },
+  runGraphDetective() { GraphDetective.run(); },
+  clearGraphDetective() { GraphDetective.clear(); },
+  zoomGraph(delta) { GraphCanvas.zoomGraph(delta); },
+  resetZoom() { GraphCanvas.resetZoom(); },
+
+  toggleCardCollapse(e, nodeId) {
+    if (e) e.stopPropagation();
+    this.collapsedCards[nodeId] = !this.collapsedCards[nodeId];
+    this.render();
+  },
+
+  toggleCollapseAllCards() {
+    const nodes = (App.state && App.state.nodes) ? App.state.nodes : {};
+    const visibleIds = Object.keys(nodes).filter(
+      (nid) => !(nodes[nid].node_type === "cte" && this.collapsedClusters[nodes[nid].owner_table])
+    );
+    const allCollapsed = visibleIds.every((nid) => this.collapsedCards[nid]);
+    for (const nid of visibleIds) this.collapsedCards[nid] = !allCollapsed;
+    const btn = document.getElementById("btn-collapse-all-cards");
+    if (btn) btn.innerText = !allCollapsed ? "🔼 Развернуть карточки" : "🔽 Свернуть карточки";
+    this.render();
+  },
+
+  toggleClusterCollapse(e, ownerTable) {
+    if (e) e.stopPropagation();
+    this.collapsedClusters[ownerTable] = !this.collapsedClusters[ownerTable];
+    if (
+      this.collapsedClusters[ownerTable] &&
+      App.selectedNodeId &&
+      App.selectedNodeId.startsWith(`${ownerTable}::cte::`)
+    ) {
+      App.selectedNodeId = ownerTable;
+    }
+    this.render();
+    InspectorTab.render();
+  },
+
+  toggleCollapseAllClusters() {
+    const nodes = (App.state && App.state.nodes) ? App.state.nodes : {};
+    const ownersWithCte = Array.from(
+      new Set(Object.values(nodes).filter((n) => n.node_type === "cte").map((n) => n.owner_table))
+    );
+    if (!ownersWithCte.length) return App.showToast("На графе сейчас нет блоков с внутренними WITH CTE.");
+    const allCollapsed = ownersWithCte.every((o) => this.collapsedClusters[o]);
+    for (const o of ownersWithCte) this.collapsedClusters[o] = !allCollapsed;
+    const btn = document.getElementById("btn-collapse-all-clusters");
+    if (btn) btn.innerText = !allCollapsed ? "📦 Развернуть WITH-блоки" : "📦 Свернуть WITH-блоки";
+    this.render();
+  },
+
+  selectCteChip(e, cteNodeId) {
+    if (e) e.stopPropagation();
+    App.selectedNodeId = cteNodeId;
+    this.render();
+    InspectorTab.render();
+  },
+
+  render() {
+    GraphCanvas.applyZoom();
+    if (window.GraphDetective) GraphDetective.syncBarUI();
+    const layer = document.getElementById("nodes-layer");
+    const clustersLayer = document.getElementById("cte-clusters-layer");
+    if (!layer) return;
+    layer.innerHTML = "";
+    clustersLayer.innerHTML = "";
+
+    const nodes = (App.state && App.state.nodes) ? App.state.nodes : {};
+    const nodeIds = Object.keys(nodes);
+    if (!nodeIds.length) {
+      App.selectedNodeId = null;
+      this.manualPositions = {};
+      this.collapsedCards = {};
+      this.collapsedClusters = {};
+      const svgEl = document.getElementById("edges-svg");
+      if (svgEl) svgEl.innerHTML = "";
+      if (window.GraphDetective) {
+        GraphDetective.clear(true);
+        GraphDetective.syncBarUI();
+      }
+      GraphCanvas.renderMinimap();
+      this.renderHistoryLog();
+      if (window.InspectorTab) InspectorTab.render();
+      return;
+    }
+
+    if (!App.selectedNodeId || !nodes[App.selectedNodeId]) {
+      App.selectedNodeId = nodeIds[nodeIds.length - 1];
+    }
+
+    const detRes = window.GraphDetective ? GraphDetective.detectiveResult : null;
+    const detBadges = (detRes && detRes.node_badges) ? detRes.node_badges : {};
+    const culpritPreds = new Set((detRes && detRes.culprit_preds) ? detRes.culprit_preds : []);
+    const culpritJoins = new Set((detRes && detRes.culprit_joins) ? detRes.culprit_joins : []);
+
+    const audit = (App.state && App.state.query_audit) ? App.state.query_audit : null;
+    const useAudit = Boolean(!detRes && this.showAuditHighlights && audit && audit.total_issues > 0);
+    if (useAudit) {
+      for (const wp of audit.warn_preds || []) culpritPreds.add(wp);
+      for (const wj of audit.warn_joins || []) culpritJoins.add(wj);
+    }
+
+    const banner = document.getElementById("graph-det-verdict-banner");
+    const compactAuditBtn = document.getElementById("graph-audit-compact-btn");
+    if (banner && !detRes) {
+      if (audit && audit.total_issues > 0) {
+        if (this.showAuditHighlights) {
+          banner.style.display = "flex";
+          banner.style.justifyContent = "space-between";
+          banner.style.alignItems = "center";
+          if (compactAuditBtn) compactAuditBtn.style.display = "none";
+          const firstIssue = audit.issues[0];
+          banner.innerHTML = `
+            <span>🛡️ <b>Автоаудит запроса (найдено рисков: ${audit.total_issues}):</b> ${App.esc(firstIssue.title)} в узле «${App.esc(firstIssue.node_id)}» — ${App.esc(firstIssue.detail)}</span>
+            <button onclick="GraphTab.toggleAuditHighlights()" style="margin-left:10px; flex-shrink:0; padding:2px 8px; font-size:11px;">🙈 Скрыть подсветку рисков</button>
+          `;
+        } else {
+          banner.style.display = "none";
+          if (compactAuditBtn) {
+            compactAuditBtn.style.display = "inline-flex";
+            compactAuditBtn.innerHTML = `⚠️ Риски (${audit.total_issues})`;
+          }
+        }
+      } else {
+        banner.style.display = "none";
+        if (compactAuditBtn) compactAuditBtn.style.display = "none";
+      }
+    } else if (compactAuditBtn) {
+      compactAuditBtn.style.display = "none";
+    }
+
+    const aliasHl =
+      window.GraphDetective && GraphDetective.getActiveAliasHighlights
+        ? GraphDetective.getActiveAliasHighlights()
+        : { nodeHalos: {}, edgeHighlights: {} };
+    const nodeHalosMap = aliasHl.nodeHalos || {};
+
+    GraphCanvas.captureBasePositions(nodes);
+
+    for (const [nid, node] of Object.entries(nodes)) {
+      const focusSet = (this.focusedSubgraphNodeId && nodes[this.focusedSubgraphNodeId])
+        ? this._computeConnectedSubgraph(this.focusedSubgraphNodeId, (App.state && App.state.edges) || [])
+        : null;
+
+      if (node.node_type === "cte" && this.collapsedClusters[node.owner_table]) continue;
+
+      if (this.manualPositions[nid]) {
+        node.x = this.manualPositions[nid].x;
+        node.y = this.manualPositions[nid].y;
+      }
+
+      const isCardCollapsed = Boolean(this.collapsedCards[nid]);
+      const isSelectedCteInCollapsed = Boolean(
+        node.node_type === "table" &&
+        this.collapsedClusters[nid] &&
+        App.selectedNodeId &&
+        App.selectedNodeId.startsWith(`${nid}::cte::`)
+      );
+      const isSelectedOrCteChild = nid === App.selectedNodeId ? true : isSelectedCteInCollapsed;
+
+      const isCllMode = Boolean(detRes && detRes.mode === "column_lineage");
+      let cllClass = "";
+      if (isCllMode) {
+        cllClass = detBadges[nid] ? " cll-active-card" : " cll-dimmed-card";
+      } else if (focusSet) {
+        cllClass = focusSet.has(nid) ? " cll-active-card" : " cll-dimmed-card";
+      }
+
+      const card = document.createElement("div");
+      card.className =
+        `node-card type-${node.node_type}` +
+        (isSelectedOrCteChild ? " selected" : "") +
+        (isCardCollapsed ? " collapsed" : "") +
+        cllClass;
+      card.style.left = node.x + "px";
+      card.style.top = node.y + "px";
+      card.dataset.nodeId = nid;
+
+      const activeHalos = nodeHalosMap[nid] || [];
+      if (activeHalos.length > 0) {
+        const primaryPal = activeHalos[0].pal;
+        const ringShadows = activeHalos
+          .map((h, i) => `0 0 0 ${(i + 1) * 3.5}px ${h.pal.border}`)
+          .join(", ");
+        card.style.borderColor = primaryPal.border;
+        card.style.boxShadow = `${ringShadows}, 0 0 24px 6px ${primaryPal.bg}, var(--shadow)`;
+      }
+
+      card.onclick = (e) => {
+        if (["BUTTON", "SELECT", "OPTION", "INPUT"].includes(e.target.tagName)) return;
+        App.selectedNodeId = nid;
+        this.render();
+        InspectorTab.render();
+      };
+
+      const execMap = (App.state && App.state.execution) ? App.state.execution : {};
+      const ex = execMap[nid] ? execMap[nid] : {};
+      const rowCountText = ex.count !== undefined ? `🦆 ${ex.count} стр.` : "🦆 —";
+      const rowBadge = ex.error
+        ? `<span class="badge-pill badge-err node-meta-pill" title="${App.esc(ex.error)}">⚠️ Ошибка</span>`
+        : `<span class="badge-pill node-meta-pill">${rowCountText}</span>`;
+      const recBadge = node.is_recursive
+        ? `<span class="badge-type node-meta-pill" style="background:var(--yellow-bg);color:var(--yellow);">🔄 REC</span>`
+        : "";
+
+      const cteNames = node.cte_names ? node.cte_names : [];
+      const withHeaderBadge =
+        cteNames.length > 0
+          ? `<span class="badge-type node-meta-pill" style="background:var(--purple-bg);color:var(--purple);border:1px solid var(--purple);cursor:pointer;"
+                   onclick="GraphTab.toggleClusterCollapse(event, '${node.owner_table}')"
+                   title="Кликните, чтобы свернуть или развернуть WITH CTE этой таблицы">
+               📦 WITH (${cteNames.length}) ${this.collapsedClusters[node.owner_table] ? "➕" : "➖"}
+             </span>`
+          : "";
+
+      const aliasSourcePillsHtml = activeHalos
+        .map(
+          (h) =>
+            `<span class="badge-pill node-meta-pill"
+                   style="background:${h.pal.color}; color:#ffffff; border:1.5px solid ${h.pal.border}; font-weight:800; font-size:10.5px; padding:1px 6px;"
+                   title="Источник активного алиаса [${App.esc(h.alias)}] в узле «${App.esc(h.consumerNid)}»">
+               [${App.esc(h.alias)}]
+             </span>`
+        )
+        .join("");
+
+      const header = document.createElement("div");
+      header.className = "node-header";
+      const isFocusedRoot = this.focusedSubgraphNodeId === nid;
+      header.innerHTML = `
+        <div class="node-title">
+          <button class="btn-collapse-card" onclick="GraphTab.toggleCardCollapse(event, '${nid}')" title="Свернуть / развернуть карточку до шапки">
+            ${isCardCollapsed ? "▸" : "▾"}
+          </button>
+          <button class="btn-collapse-card"
+                  style="${isFocusedRoot ? "background:var(--accent);color:#fff;border-color:var(--accent);" : ""}"
+                  onclick="GraphTab.toggleSubgraphFocus(event, '${nid}')"
+                  title="Подсветить только связанную цепочку (предков и потомков) этого узла">
+            🔦
+          </button>
+          <span class="badge-type node-meta-pill">${node.node_type}</span>
+          ${recBadge}
+          <span class="node-title-name">${App.esc(node.title)}</span>
+          ${aliasSourcePillsHtml}
+          ${withHeaderBadge}
+        </div>
+        ${rowBadge}
+      `;
+      GraphCanvas.makeDraggableWithAutoExpand(header, card, nid);
+      card.appendChild(header);
+
+      const body = document.createElement("div");
+      body.className = "node-body";
+
+      const foreignWarnSlot = document.createElement("div");
+      foreignWarnSlot.className = "foreign-warn-slot";
+      body.appendChild(foreignWarnSlot);
+
+      if (cteNames.length > 0) {
+        const isClusterCollapsed = Boolean(this.collapsedClusters[node.owner_table]);
+        const withBox = document.createElement("div");
+        withBox.className = "with-summary-box";
+        const chips = cteNames
+          .map((cName) => {
+            const cId = `${node.owner_table}::cte::${cName}`;
+            const isActCte = App.selectedNodeId === cId;
+            return `<span class="with-cte-chip ${isActCte ? "active-cte" : ""}"
+                          onclick="GraphTab.selectCteChip(event, '${cId}')">
+                      🟣 ${App.esc(cName)}
+                    </span>`;
+          })
+          .join(" ");
+
+        withBox.innerHTML = `
+          <div class="card-head-row" style="font-size:11px; font-weight:800; color:var(--purple);">
+            <span>📦 Секция WITH (${cteNames.length} CTE):</span>
+            <button style="padding:1px 7px; font-size:10.5px;" onclick="GraphTab.toggleClusterCollapse(event, '${node.owner_table}')">
+              ${isClusterCollapsed ? "➕ Развернуть CTE на граф" : "➖ Свернуть CTE сюда"}
+            </button>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:5px;">${chips}</div>
+        `;
+        body.appendChild(withBox);
+      }
+
+      if (detBadges[nid]) {
+        const db = detBadges[nid];
+        const bDiv = document.createElement("div");
+        bDiv.className = `det-node-banner status-${db.status}`;
+        bDiv.innerHTML = `<div>${App.esc(db.badge)}</div><div style="font-weight:400;font-size:11px;margin-top:2px;">${App.esc(db.detail)}</div>`;
+        body.appendChild(bDiv);
+      }
+
+      if (useAudit && audit.node_warnings && audit.node_warnings[nid]) {
+        for (const wItem of audit.node_warnings[nid]) {
+          const wDiv = document.createElement("div");
+          wDiv.className = "det-node-banner status-dup_propagated";
+          wDiv.innerHTML = `<div>${App.esc(wItem.title)}</div><div style="font-weight:400;font-size:11px;margin-top:2px;">${App.esc(wItem.detail)}</div>`;
+          body.appendChild(wDiv);
+        }
+      }
+
+      const unionBranchesCnt = node.union_branches ? node.union_branches : 0;
+      if (unionBranchesCnt > 1) {
+        const uDiv = document.createElement("div");
+        uDiv.className = "foreign-cluster-badge";
+        uDiv.style.display = "flex";
+        uDiv.style.justifyContent = "space-between";
+        uDiv.style.alignItems = "center";
+        const canUnrollU = node.can_unroll_union !== false;
+        const uBtnHtml = canUnrollU
+          ? `<button style="padding:2px 7px; font-size:10.5px;" onclick="GraphTab.unrollUnion('${nid}')">✂️ Вынести ветки в CTE</button>`
+          : `<span class="badge-pill" style="color:var(--green); border-color:var(--green);">✅ Ветки в CTE</span>`;
+        uDiv.innerHTML = `
+          <span>🔀 <b>UNION (${unionBranchesCnt} ветки)</b></span>
+          ${uBtnHtml}
+        `;
+        body.appendChild(uDiv);
+      }
+
+      const sqWarns = node.subquery_warnings ? node.subquery_warnings : [];
+      if (sqWarns.length > 0) {
+        const sqDiv = document.createElement("div");
+        sqDiv.className = "foreign-cluster-badge";
+        sqDiv.style.display = "flex";
+        sqDiv.style.justifyContent = "space-between";
+        sqDiv.style.alignItems = "center";
+        sqDiv.style.gap = "6px";
+        const unrollBtnHtml = node.can_unroll_subqueries
+          ? `<button style="padding:2px 7px; font-size:10.5px; flex-shrink:0;" onclick="GraphTab.unrollSubqueries('${nid}')" title="Превратить вложенный подзапрос FROM / JOIN в отдельную карточку CTE на графе">✂️ В CTE</button>`
+          : "";
+        sqDiv.innerHTML = `
+          <span style="text-align:left;">📦 Подзапрос (${sqWarns.length}): <code>${App.esc(sqWarns[0])}</code></span>
+          ${unrollBtnHtml}
+        `;
+        body.appendChild(sqDiv);
+      }
+
+      if (node.has_select_star && node.node_type !== "staging") {
+        const starDiv = document.createElement("div");
+        starDiv.className = "foreign-cluster-badge";
+        starDiv.style.display = "flex";
+        starDiv.style.justifyContent = "space-between";
+        starDiv.style.alignItems = "center";
+        starDiv.innerHTML = `
+          <span>🌟 <b>В SELECT используется «*»</b></span>
+          <button style="padding:2px 7px; font-size:10.5px;" onclick="GraphTab.expandStar('${nid}')" title="Заменить * на явный список колонок с алиасами">
+            ✂️ Развернуть * в поля
+          </button>
+        `;
+        body.appendChild(starDiv);
+      }
+
+      if (node.from_source && node.node_type !== "staging") {
+        const fromDiv = document.createElement("div");
+        const badgeHtml = GraphDetective.renderAliasBadgeHtml(nid, node.from_source.alias);
+        fromDiv.innerHTML = `<b>FROM:</b> <code>${App.esc(node.from_source.table)}</code> ${badgeHtml}`;
+        body.appendChild(fromDiv);
+      }
+
+      const nodeJoins = node.joins ? node.joins : [];
+      for (const j of nodeJoins) {
+        const jZoneKey = `${nid}|JOIN_${j.join_idx}`;
+        const isCulpritJoin = culpritJoins.has(jZoneKey);
+        const jBox = document.createElement("div");
+        jBox.className = "clause-box drop-zone" + (isCulpritJoin ? " culprit-highlight" : "");
+        jBox.dataset.zoneKey = jZoneKey;
+        const baseType = j.join_type.replace(" LATERAL", "");
+        const joinOpts = ["INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "CROSS JOIN"]
+          .map((t) => `<option value="${t}" ${baseType === t ? "selected" : ""}>${t}</option>`)
+          .join("");
+        const latTag = j.is_lateral ? `<span class="moved-tag">🔗 LATERAL</span>` : "";
+        const culpritJoinTag = isCulpritJoin ? `<span class="badge-pill badge-err">💀 Причина здесь!</span>` : "";
+        const jAliasBadge = GraphDetective.renderAliasBadgeHtml(nid, j.alias);
+        jBox.innerHTML = `
+          <div class="clause-title">
+            <select class="join-select" onchange="GraphTab.changeJoinType('${nid}', ${j.join_idx}, this.value)">${joinOpts}</select>
+            <span>${latTag} <b>${App.esc(j.table)}</b> ${jAliasBadge} ${culpritJoinTag}</span>
+            <button class="btn-icon" onclick="GraphTab.promptAddPredicate('${nid}', 'JOIN_${j.join_idx}')" title="Добавить условие ON">➕</button>
+          </div>
+        `;
+        for (const p of j.on_preds) jBox.appendChild(this.createPredPill(nid, p, culpritPreds.has(p.pred_id)));
+        jBox.appendChild(this.createVerdictDiv());
+        this.bindDropZone(jBox);
+        body.appendChild(jBox);
+      }
+
+      const wBox = document.createElement("div");
+      wBox.className = "clause-box drop-zone";
+      wBox.dataset.zoneKey = `${nid}|WHERE`;
+      const wTitle =
+        node.node_type === "staging"
+          ? "🧪 ФИЛЬТР СТЕЙДЖИНГА (только песочница)"
+          : "ФИЛЬТРЫ WHERE";
+      wBox.innerHTML = `
+        <div class="clause-title">
+          <span>${wTitle}</span>
+          <button class="btn-icon" onclick="GraphTab.promptAddPredicate('${nid}', 'WHERE')">➕ условие</button>
+        </div>`;
+      const wherePredsList = node.where_preds ? node.where_preds : [];
+      for (const p of wherePredsList) {
+        wBox.appendChild(this.createPredPill(nid, p, culpritPreds.has(p.pred_id)));
+      }
+      wBox.appendChild(this.createVerdictDiv());
+      this.bindDropZone(wBox);
+      body.appendChild(wBox);
+
+      if (node.node_type !== "staging") {
+        const groupByList = node.group_by ? node.group_by : [];
+        const havingPredsList = node.having_preds ? node.having_preds : [];
+        if (groupByList.length + havingPredsList.length > 0) {
+          const hBox = document.createElement("div");
+          hBox.className = "clause-box drop-zone";
+          hBox.dataset.zoneKey = `${nid}|HAVING`;
+          const groupByHtml = GraphDetective.highlightAliasRefsInSql(nid, groupByList.join(", "));
+          hBox.innerHTML = `<div class="clause-title"><span>GROUP BY (${groupByHtml}) / HAVING</span></div>`;
+          for (const p of havingPredsList) {
+            hBox.appendChild(this.createPredPill(nid, p, culpritPreds.has(p.pred_id)));
+          }
+          hBox.appendChild(this.createVerdictDiv());
+          this.bindDropZone(hBox);
+          body.appendChild(hBox);
+        }
+
+        const winExprsList = node.window_exprs ? node.window_exprs : [];
+        if (winExprsList.length > 0) {
+          const winBox = document.createElement("div");
+          winBox.className = "clause-box";
+          winBox.innerHTML =
+            `<div class="clause-title"><span>📐 ОКОННЫЕ ФУНКЦИИ (${winExprsList.length})</span></div>` +
+            winExprsList
+              .map((w) => `<div style="font-family:monospace;font-size:11px;margin-top:3px;">• ${GraphDetective.highlightAliasRefsInSql(nid, w)}</div>`)
+              .join("");
+          body.appendChild(winBox);
+        }
+      }
+
+      if (node.node_type === "cte") {
+        const btn = document.createElement("button");
+        btn.innerText = `📤 Вынести CTE '${node.sub_cte}' в таблицу`;
+        btn.onclick = () => this.unrollCte(node.owner_table, node.sub_cte);
+        body.appendChild(btn);
+      } else if (node.node_type === "table" && node.can_fold_into) {
+        const consumers = node.fold_consumers ? node.fold_consumers : [node.can_fold_into];
+        const btn = document.createElement("button");
+        btn.className = "btn-primary";
+        btn.innerText =
+          consumers.length > 1
+            ? `🧶 Вплести в WITH (${consumers.join(", ")})`
+            : `🧶 Вплести в WITH (${node.can_fold_into})`;
+        btn.onclick = () => this.foldTable(node.node_id, node.can_fold_into);
+        body.appendChild(btn);
+      }
+
+      card.appendChild(body);
+      layer.appendChild(card);
+    }
+
+    GraphCanvas.applySpacingToNodes(nodes);
+    GraphCanvas.resolveDomCollisions();
+    GraphCanvas.autoFitCanvasBounds();
+    GraphCanvas.drawCteClusterBoxes();
+    GraphCanvas.drawEdges();
+    this.renderHistoryLog();
+  },
+
+  async expandStar(nodeId) {
+    const res = await App.apiPost("/api/expand_star", { node_id: nodeId });
+    this._applyGraphStateResponse(res, { showLastLog: true });
+  },
+
+  createPredPill(nodeId, pred, isCulprit = false) {
+    const pill = document.createElement("div");
+    const hist = pred.history ? pred.history : [];
+    const isMoved = hist.length > 0;
+    const isDisabled = Boolean(pred.disabled);
+    pill.className =
+      "pred-pill" +
+      (isMoved ? " pred-moved" : "") +
+      (isCulprit ? " culprit-highlight" : "") +
+      (isDisabled ? " pred-disabled" : "");
+    pill.draggable = true;
+
+    const movedTag = isMoved ? `<span class="moved-tag">✨ изм.</span>` : "";
+    const culpritTag = isCulprit ? `<span class="badge-pill badge-err">💀 Отсекло данные!</span>` : "";
+    const sqlHtml = GraphDetective.highlightAliasRefsInSql(nodeId, pred.sql);
+    const safeOldSql = App.esc(pred.sql);
+    const chkAttr = isDisabled ? "" : "checked";
+
+    pill.innerHTML = `
+      <span style="display:inline-flex; align-items:center; gap:6px;">
+        <input type="checkbox" ${chkAttr}
+               onclick="event.stopPropagation()"
+               onchange="GraphTab.togglePredicate('${pred.pred_id}')"
+               title="Временно отключить / включить это условие без его удаления"
+               style="cursor:pointer; margin:0;" />
+        <span class="pred-sql-text">${sqlHtml}</span>${movedTag}${culpritTag}
+      </span>
+      <span class="pred-actions">
+        <button class="btn-icon" data-sql="${safeOldSql}" onclick="GraphTab.promptEditPredicate('${pred.pred_id}', this.getAttribute('data-sql'))">✏️</button>
+        <button class="btn-icon" onclick="GraphTab.deletePredicate('${pred.pred_id}')">✖</button>
+      </span>
+    `;
+
+    if (isMoved) {
+      pill.addEventListener("mouseenter", (e) => this.showPredHistoryTooltip(e, hist));
+      pill.addEventListener("mousemove", (e) => this.movePredHistoryTooltip(e));
+      pill.addEventListener("mouseleave", () => this.hidePredHistoryTooltip());
+    }
+
+    pill.addEventListener("dragstart", async (e) => {
+      e.stopPropagation();
+      this.hidePredHistoryTooltip();
+      e.dataTransfer.setData("text/plain", pred.pred_id);
+      const evalMap = await App.apiPost("/api/eval_drop", { pred_id: pred.pred_id });
+      if (evalMap && !evalMap.error) {
+        this.highlightDropZones(evalMap);
+      }
+    });
+    pill.addEventListener("dragend", () => this.clearDropZones());
+    return pill;
+  },
+
+  async togglePredicate(predId) {
+    const res = await App.apiPost("/api/toggle_predicate", { pred_id: predId });
+    this._applyGraphStateResponse(res, { showLastLog: true });
+  },
+
+  async unrollSubqueries(nodeId) {
+    const res = await App.apiPost("/api/unroll_subqueries", { node_id: nodeId });
+    this._applyGraphStateResponse(res, { resetManualPositions: true, showLastLog: true });
+  },
+
+  showPredHistoryTooltip(e, historyList) {
+    const tip = document.getElementById("pred-history-tooltip");
+    if (!tip) return;
+    tip.innerHTML = `
+      <div style="font-weight:800; color:var(--yellow); margin-bottom:6px;">📜 История изменения условия:</div>
+      ${historyList.map((step, i) => `<div style="margin-bottom:4px; font-family:monospace;"><b>${i + 1}.</b> ${App.esc(step)}</div>`).join("")}
+    `;
+    tip.style.display = "block";
+    this.movePredHistoryTooltip(e);
+  },
+
+  movePredHistoryTooltip(e) {
+    const tip = document.getElementById("pred-history-tooltip");
+    if (!tip || tip.style.display === "none") return;
+    tip.style.left = `${Math.min(window.innerWidth - 450, e.clientX + 14)}px`;
+    tip.style.top = `${Math.min(window.innerHeight - 160, e.clientY + 14)}px`;
+  },
+
+  hidePredHistoryTooltip() {
+    const tip = document.getElementById("pred-history-tooltip");
+    if (tip) tip.style.display = "none";
+  },
+
+  renderHistoryLog() {
+    const host = document.getElementById("graph-history-list");
+    if (!host) return;
+    const hist = (App.state && App.state.graph_history) ? App.state.graph_history : [];
+    if (!hist.length) {
+      host.innerHTML = `<div class="muted-note">Пока нет действий на графе. Перетащите любое условие WHERE / JOIN или снимите галочку фильтра — вся цепочка превращений запишется сюда.</div>`;
+      return;
+    }
+    host.innerHTML = hist
+      .map(
+        (h) => `
+      <div class="hist-row">
+        <span><b>#${h.step}</b> <span class="muted-note">[${h.time}]</span> ${App.esc(h.description)}</span>
+        <button onclick="GraphTab.undoToStep(${h.step})">↩️ Откатить сюда</button>
+      </div>`
+      )
+      .join("");
+  },
+
+  async undoLastAction() {
+    const res = await App.apiPost("/api/undo_graph", {});
+    this._applyGraphStateResponse(res, { showLastLog: true });
+  },
+
+  async undoToStep(stepNum) {
+    const res = await App.apiPost("/api/undo_graph", { step: stepNum });
+    this._applyGraphStateResponse(res, { showLastLog: true });
+  },
+
+  createVerdictDiv() {
+    const d = document.createElement("div");
+    d.className = "zone-verdict";
+    return d;
+  },
+
+  promptAddPredicate(nodeId, zone) {
+    GraphDetective.openConditionDialog({
+      title: `➕ Новое условие для «${nodeId}» (${zone})`,
+      initialValue: "",
+      nodeId: nodeId,
+      onSubmit: async (sql) => {
+        const res = await App.apiPost("/api/add_predicate", { node_id: nodeId, zone, cond_sql: sql });
+        this._applyGraphStateResponse(res, { showLastLog: true });
+      },
+    });
+  },
+
+  promptEditPredicate(predId, oldSql) {
+    const nodeId = predId.split("|")[0];
+    GraphDetective.openConditionDialog({
+      title: `✏️ Изменить условие в «${nodeId}»`,
+      initialValue: oldSql,
+      nodeId: nodeId,
+      onSubmit: async (sql) => {
+        if (sql === oldSql) return;
+        const res = await App.apiPost("/api/update_predicate", { pred_id: predId, cond_sql: sql });
+        this._applyGraphStateResponse(res, { showLastLog: true });
+      },
+    });
+  },
+
+  async deletePredicate(predId) {
+    const res = await App.apiPost("/api/delete_predicate", { pred_id: predId });
+    this._applyGraphStateResponse(res, { showLastLog: true });
+  },
+
+  bindDropZone(zoneEl) {
+    zoneEl.addEventListener("dragover", (e) => e.preventDefault());
+    zoneEl.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const predId = e.dataTransfer.getData("text/plain");
+      const targetZone = zoneEl.dataset.zoneKey;
+      this.clearDropZones();
+      if (!predId || !targetZone) return;
+      const res = await App.apiPost("/api/move_predicate", { pred_id: predId, target_zone: targetZone });
+      this._applyGraphStateResponse(res, {
+        selectedNodeId: targetZone.split("|")[0],
+        showLastLog: true,
+      });
+    });
+  },
+
+  highlightDropZones(evalMap) {
+    document.querySelectorAll(".drop-zone").forEach((el) => {
+      const info = evalMap[el.dataset.zoneKey];
+      const vEl = el.querySelector(".zone-verdict");
+      el.classList.remove("drop-allowed", "drop-warning", "drop-forbidden");
+      if (!info || info.status === "SAME") return;
+      if (info.status === "ALLOWED") el.classList.add("drop-allowed");
+      if (info.status === "WARNING") el.classList.add("drop-warning");
+      if (info.status === "FORBIDDEN") el.classList.add("drop-forbidden");
+      if (vEl) vEl.innerText = info.reason;
+    });
+  },
+
+  clearDropZones() {
+    document.querySelectorAll(".drop-zone").forEach((el) => {
+      el.classList.remove("drop-allowed", "drop-warning", "drop-forbidden");
+      const vEl = el.querySelector(".zone-verdict");
+      if (vEl) vEl.innerText = "";
+    });
+  },
+
+  async changeJoinType(nodeId, joinIdx, newType) {
+    const res = await App.apiPost("/api/change_join_type", {
+      node_id: nodeId,
+      join_idx: joinIdx,
+      new_join_type: newType,
+    });
+    this._applyGraphStateResponse(res, { showLastLog: true });
+  },
+
+  async unrollUnion(nodeId) {
+    const res = await App.apiPost("/api/unroll_union", { node_id: nodeId });
+    this._applyGraphStateResponse(res, { resetManualPositions: true, showLastLog: true });
+  },
+
+  async unrollCte(ownerTable, cteName) {
+    const res = await App.apiPost("/api/unroll_cte", { owner_table: ownerTable, cte_name: cteName });
+    this._applyGraphStateResponse(res, {
+      resetManualPositions: true,
+      selectedNodeId: cteName,
+      showLastLog: true,
+    });
+  },
+
+  async foldTable(childTable, parentTable) {
+    const res = await App.apiPost("/api/fold_cte", { child_table: childTable, parent_table: parentTable });
+    this._applyGraphStateResponse(res, {
+      resetManualPositions: true,
+      selectedNodeId: parentTable,
+      showLastLog: true,
+    });
+  },
+
+  async weaveAll() {
+    const res = await App.apiPost("/api/weave_all");
+    this._applyGraphStateResponse(res, { resetManualPositions: true, showLastLog: true });
+  },
+
+  async unrollAll() {
+    const res = await App.apiPost("/api/unroll_all");
+    this._applyGraphStateResponse(res, { resetManualPositions: true, showLastLog: true });
+  },
+
+  beautifyLayout() {
+    this.manualPositions = {};
+    this.render();
+    if (window.GraphCanvas) {
+      setTimeout(() => GraphCanvas.centerViewOnNodes(), 30);
+    }
+    if (window.ProjectSidebar) {
+      ProjectSidebar.scheduleUiStateSave(true);
+    }
+    App.showToast("✨ Автоматическая укладка графа восстановлена!");
+  },
+};

@@ -1,0 +1,78 @@
+{
+  "name": "02_Корпоративный_DWH_15_узлов",
+  "description": "🕵️ Сценарий демонстрации (Ловушка NOT IN с NULL + Поиск дублей Fan-out + UNION ALL):\n1. Почему в mart_order_analytics 0 строк? Нажмите «⚠️ Риски» или запустите Сыщика (Режим №1, условие: order_id = 1001): подзапрос к raw_fraud_list возвращает NULL, обнуляя весь NOT IN!\n2. На зелёной карточке raw_fraud_list добавьте песочный фильтр: user_id IS NOT NULL ➔ данные мгновенно оживут!\n3. Почему в mart_order_analytics задвоился order_id = 1002? Запустите Сыщика в Режиме №2 (Дубли по PK: order_id) ➔ он укажет на два платежа (503 и 504) в raw_payments.\n4. Почему пропал заказ order_id = 1003 (без промокода) и order_id = 1004 (EXPIRED50)? Сыщик покажет отсечение на WHERE pr.promo_active = 1 в cte_promo_enriched.",
+  "created_at": "2026-11-17 23:11:07",
+  "updated_at": "2026-11-19 09:39:12",
+  "dialect": "postgres",
+  "fmt_config": {
+    "preset": "river",
+    "align_mode": "right_column",
+    "keyword_case": "lower",
+    "identifier_case": "lower",
+    "comma_style": "trailing",
+    "select_wrap_mode": "smart",
+    "select_first_col_newline": false,
+    "join_on_align": "under_join",
+    "case_style": "staircase",
+    "group_order_align": "under_cols",
+    "cte_indent": 6,
+    "max_line_len": 100
+  },
+  "last_action_log": "📂 Открыт проект «02_Корпоративный_DWH_15_узлов».",
+  "graph": {
+    "queries": {
+      "mart_order_analytics": "with cte_clean_users as (\n      select *\n        from raw_users as u\n       where u.user_id not in (\n                 select fl.user_id\n                   from raw_fraud_list as fl\n               )\n  ),\n     cte_all_orders as (\n      select oc.order_id, oc.user_id, oc.promo_code, oc.gross_amount, oc.order_status\n        from raw_orders_current as oc\n       where oc.order_status = 'paid'\n      union all\n      select oa.order_id, oa.user_id, oa.promo_code, oa.gross_amount, oa.order_status\n        from raw_orders_archive as oa\n       where oa.order_status = 'paid'\n  ),\n     cte_settled_payments as (\n      select p.order_id, p.payment_id, p.paid_amount\n        from raw_payments as p\n       where p.pay_state = 'settled'\n  ),\n     cte_orders_with_users as (\n      select o.order_id,\n             o.user_id,\n             u.user_name,\n             u.region_code,\n             u.is_vip,\n             o.promo_code,\n             o.gross_amount\n        from cte_all_orders as o\n       inner join cte_clean_users as u\n               on o.user_id = u.user_id\n  ),\n     cte_promo_enriched as (\n      select owu.order_id,\n             owu.user_id,\n             owu.user_name,\n             owu.region_code,\n             owu.gross_amount,\n             coalesce(pr.discount_pct, 0) as discount_pct,\n             round(owu.gross_amount * (100 - coalesce(pr.discount_pct, 0)) / 100.0, 2) as net_amount\n        from cte_orders_with_users as owu\n        left join raw_promos as pr\n               on owu.promo_code = pr.promo_code\n              and owu.gross_amount >= 1000\n       where pr.promo_active = 1\n  ),\n     cte_payment_matched as (\n      select pe.order_id,\n             pe.user_id,\n             pe.user_name,\n             pe.region_code,\n             pe.gross_amount,\n             pe.net_amount,\n             sp.paid_amount\n        from cte_promo_enriched as pe\n       inner join cte_settled_payments as sp\n               on pe.order_id = sp.order_id\n  )\nselect pm.order_id,\n       pm.user_id,\n       pm.user_name,\n       pm.region_code,\n       pm.gross_amount,\n       pm.net_amount,\n       pm.paid_amount\n  from cte_payment_matched as pm\n limit 50",
+      "mart_regional_summary": "with cte_region_agg as (\n      select m.region_code,\n             count(*) as orders_cnt,\n             sum(m.net_amount) as total_net_revenue\n        from mart_order_analytics as m\n       group by m.region_code\n      having sum(m.net_amount) > 1000\n  )\nselect ra.region_code, ra.orders_cnt, ra.total_net_revenue\n  from cte_region_agg as ra\n where ra.orders_cnt >= 1"
+    },
+    "baseline_queries": {
+      "mart_order_analytics": "with cte_clean_users as (\n      select *\n        from raw_users as u\n       where u.user_id not in (\n                 select fl.user_id\n                   from raw_fraud_list as fl\n               )\n  ),\n     cte_all_orders as (\n      select oc.order_id, oc.user_id, oc.promo_code, oc.gross_amount, oc.order_status\n        from raw_orders_current as oc\n       where oc.order_status = 'paid'\n      union all\n      select oa.order_id, oa.user_id, oa.promo_code, oa.gross_amount, oa.order_status\n        from raw_orders_archive as oa\n       where oa.order_status = 'paid'\n  ),\n     cte_settled_payments as (\n      select p.order_id, p.payment_id, p.paid_amount\n        from raw_payments as p\n       where p.pay_state = 'settled'\n  ),\n     cte_orders_with_users as (\n      select o.order_id,\n             o.user_id,\n             u.user_name,\n             u.region_code,\n             u.is_vip,\n             o.promo_code,\n             o.gross_amount\n        from cte_all_orders as o\n       inner join cte_clean_users as u\n               on o.user_id = u.user_id\n  ),\n     cte_promo_enriched as (\n      select owu.order_id,\n             owu.user_id,\n             owu.user_name,\n             owu.region_code,\n             owu.gross_amount,\n             coalesce(pr.discount_pct, 0) as discount_pct,\n             round(owu.gross_amount * (100 - coalesce(pr.discount_pct, 0)) / 100.0, 2) as net_amount\n        from cte_orders_with_users as owu\n        left join raw_promos as pr\n               on owu.promo_code = pr.promo_code\n              and owu.gross_amount >= 1000\n       where pr.promo_active = 1\n  ),\n     cte_payment_matched as (\n      select pe.order_id,\n             pe.user_id,\n             pe.user_name,\n             pe.region_code,\n             pe.gross_amount,\n             pe.net_amount,\n             sp.paid_amount\n        from cte_promo_enriched as pe\n       inner join cte_settled_payments as sp\n               on pe.order_id = sp.order_id\n  )\nselect pm.order_id,\n       pm.user_id,\n       pm.user_name,\n       pm.region_code,\n       pm.gross_amount,\n       pm.net_amount,\n       pm.paid_amount\n  from cte_payment_matched as pm\n limit 50",
+      "mart_regional_summary": "with cte_region_agg as (\n      select m.region_code,\n             count(*) as orders_cnt,\n             sum(m.net_amount) as total_net_revenue\n        from mart_order_analytics as m\n       group by m.region_code\n      having sum(m.net_amount) > 1000\n  )\nselect ra.region_code, ra.orders_cnt, ra.total_net_revenue\n  from cte_region_agg as ra\n where ra.orders_cnt >= 1"
+    },
+    "staging_ddl": {
+      "raw_users": "CREATE TABLE raw_users (\n    user_id integer,\n    user_name varchar(100),\n    region_code varchar(50),\n    is_vip integer\n)",
+      "raw_orders_current": "CREATE TABLE raw_orders_current (\n    order_id integer,\n    user_id integer,\n    promo_code varchar(50),\n    currency varchar(50),\n    gross_amount decimal(12, 2),\n    order_status varchar(50)\n)",
+      "raw_orders_archive": "CREATE TABLE raw_orders_archive (\n    order_id integer,\n    user_id integer,\n    promo_code varchar(50),\n    currency varchar(50),\n    gross_amount decimal(12, 2),\n    order_status varchar(50)\n)",
+      "raw_payments": "CREATE TABLE raw_payments (\n    payment_id integer,\n    order_id integer,\n    paid_amount decimal(12, 2),\n    pay_state varchar(50)\n)",
+      "raw_promos": "CREATE TABLE raw_promos (\n    promo_code varchar(50),\n    discount_pct decimal(12, 2),\n    promo_active integer\n)",
+      "raw_fraud_list": "CREATE TABLE raw_fraud_list (\n    user_id integer,\n    reason varchar(100)\n)"
+    },
+    "staging_inserts": {
+      "raw_users": [
+        "INSERT INTO raw_users (user_id, user_name, region_code, is_vip)\nVALUES\n    (10, 'User_10_Alpha', 'RU-MOW', 1),\n    (20, 'User_20_Beta', 'RU-SPB', 1),\n    (30, 'User_30_Gamma', 'KZ-ALA', 0),\n    (40, 'User_40_Delta', 'RU-MOW', 1)"
+      ],
+      "raw_orders_current": [
+        "INSERT INTO raw_orders_current (order_id, user_id, promo_code, currency, gross_amount, order_status)\nVALUES\n    (1001, 10, 'WELCOME10', 'RUB', 5000.00, 'paid'),\n    (1002, 20, 'WELCOME10', 'RUB', 8000.00, 'paid'),\n    (1003, 30, null, 'RUB', 3500.00, 'paid'),\n    (1004, 40, 'EXPIRED50', 'RUB', 6000.00, 'paid')"
+      ],
+      "raw_orders_archive": [
+        "INSERT INTO raw_orders_archive (order_id, user_id, promo_code, currency, gross_amount, order_status)\nVALUES\n    (901, 10, 'WELCOME10', 'RUB', 4200.00, 'paid')"
+      ],
+      "raw_payments": [
+        "INSERT INTO raw_payments (payment_id, order_id, paid_amount, pay_state)\nVALUES\n    (501, 901, 4200.00, 'settled'),\n    (502, 1001, 4500.00, 'settled'),\n    (503, 1002, 4000.00, 'settled'),\n    (504, 1002, 3200.00, 'settled'),\n    (505, 1003, 3500.00, 'settled'),\n    (506, 1004, 3000.00, 'settled')"
+      ],
+      "raw_promos": [
+        "INSERT INTO raw_promos (promo_code, discount_pct, promo_active)\nVALUES\n    ('WELCOME10', 10.00, 1),\n    ('EXPIRED50', 50.00, 0)"
+      ],
+      "raw_fraud_list": [
+        "INSERT INTO raw_fraud_list (user_id, reason)\nVALUES\n    (999, 'bot_activity'),\n    (null, 'unknown_session')"
+      ]
+    },
+    "staging_filters": {},
+    "disabled_preds": [],
+    "auto_added_cols": {},
+    "pred_lineage": {},
+    "graph_history": []
+  },
+  "ui_state": {
+    "active_tab": "task",
+    "is_readonly": false,
+    "selected_node_id": "raw_users",
+    "layout_dir": "LR",
+    "layout_algo": "boxes",
+    "edge_style": "orthogonal",
+    "manual_positions": {},
+    "collapsed_cards": {},
+    "collapsed_clusters": {},
+    "focused_subgraph_node_id": null,
+    "synth_reports": []
+  }
+}

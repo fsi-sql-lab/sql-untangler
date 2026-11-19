@@ -1,0 +1,68 @@
+{
+  "name": "03_Postgres_Pro_и_Граничные_Кейсы",
+  "description": "🐘 Спец-кейс для PostgreSQL (WITH RECURSIVE, CROSS JOIN LATERAL, ROW_NUMBER и интервальный SCD2 JOIN):\n1. Конкуренция в окне ROW_NUMBER(): запустите Сыщика (Режим №1) для таблицы top_emp_deals (или mart_edge_cases) с условием: best_deal_id = 9001 (или deal_id = 9001). Сыщик покажет, что сделку 9001 (150 000) вытеснила сделка-победитель 9002 (280 000) с rn = 1!\n2. Дубли из-за наложения дат в справочнике (SCD2): запустите Сыщика (Режим №2, Дубли по PK: emp_id) на mart_edge_cases ➔ он найдёт наложение интервалов valid_from..valid_to в tax_brackets для даты 2026-10-18.\n3. Раскрутка вложенного подзапроса FROM (SELECT ... FROM employees) AS e и сохранение CROSS JOIN LATERAL при форматировании.",
+  "created_at": "2026-11-17 23:11:08",
+  "updated_at": "2026-11-19 09:39:19",
+  "dialect": "postgres",
+  "fmt_config": {
+    "preset": "river",
+    "align_mode": "right_column",
+    "keyword_case": "lower",
+    "identifier_case": "lower",
+    "comma_style": "trailing",
+    "select_wrap_mode": "smart",
+    "select_first_col_newline": false,
+    "join_on_align": "under_join",
+    "case_style": "staircase",
+    "group_order_align": "under_cols",
+    "cte_indent": 6,
+    "max_line_len": 100
+  },
+  "last_action_log": "✅ Скрипт разобран: блоков — 9 (расчётных таблиц: 1).",
+  "graph": {
+    "queries": {
+      "mart_edge_cases": "with recursive org_hierarchy as (\n      select d.dept_id, d.parent_dept_id, d.dept_name, 1 as lvl\n        from departments as d\n       where d.parent_dept_id is null\n      union all\n      select ch.dept_id,\n             ch.parent_dept_id,\n             ch.dept_name,\n             p.lvl + 1 as lvl\n        from departments as ch\n       inner join org_hierarchy as p\n               on ch.parent_dept_id = p.dept_id\n  ),\n     ranked_deals as (\n      select dl.deal_id,\n             dl.emp_id,\n             dl.deal_date,\n             dl.deal_amount,\n             row_number() over (partition by dl.emp_id order by dl.deal_amount desc) as rn\n        from deals as dl\n       where dl.deal_stage = 'won'\n  ),\n     top_emp_deals as (\n      select rd.deal_id, rd.emp_id, rd.deal_date, rd.deal_amount\n        from ranked_deals as rd\n       where rd.rn = 1\n  )\nselect e.emp_id,\n       e.emp_name,\n       oh.dept_name,\n       oh.lvl as org_depth,\n       td.deal_id as best_deal_id,\n       td.deal_amount as best_deal_amount,\n       tb.tax_rate,\n       lat_cnt.total_won_cnt\n  from (\n         select emp_id, dept_id, emp_name\n           from employees\n       ) as e\n inner join org_hierarchy as oh\n         on e.dept_id = oh.dept_id\n inner join top_emp_deals as td\n         on e.emp_id = td.emp_id\n  left join tax_brackets as tb\n         on td.deal_date >= tb.valid_from\n        and td.deal_date <= tb.valid_to\n cross join lateral (\n        select count(*) as total_won_cnt\n          from deals as d_lat\n         where d_lat.emp_id = e.emp_id\n           and d_lat.deal_stage = 'won'\n      ) as lat_cnt"
+    },
+    "baseline_queries": {
+      "mart_edge_cases": "with recursive org_hierarchy as (\n      select d.dept_id, d.parent_dept_id, d.dept_name, 1 as lvl\n        from departments as d\n       where d.parent_dept_id is null\n      union all\n      select ch.dept_id,\n             ch.parent_dept_id,\n             ch.dept_name,\n             p.lvl + 1 as lvl\n        from departments as ch\n       inner join org_hierarchy as p\n               on ch.parent_dept_id = p.dept_id\n  ),\n     ranked_deals as (\n      select dl.deal_id,\n             dl.emp_id,\n             dl.deal_date,\n             dl.deal_amount,\n             row_number() over (partition by dl.emp_id order by dl.deal_amount desc) as rn\n        from deals as dl\n       where dl.deal_stage = 'won'\n  ),\n     top_emp_deals as (\n      select rd.deal_id, rd.emp_id, rd.deal_date, rd.deal_amount\n        from ranked_deals as rd\n       where rd.rn = 1\n  )\nselect e.emp_id,\n       e.emp_name,\n       oh.dept_name,\n       oh.lvl as org_depth,\n       td.deal_id as best_deal_id,\n       td.deal_amount as best_deal_amount,\n       tb.tax_rate,\n       lat_cnt.total_won_cnt\n  from (\n         select emp_id, dept_id, emp_name\n           from employees\n       ) as e\n inner join org_hierarchy as oh\n         on e.dept_id = oh.dept_id\n inner join top_emp_deals as td\n         on e.emp_id = td.emp_id\n  left join tax_brackets as tb\n         on td.deal_date >= tb.valid_from\n        and td.deal_date <= tb.valid_to\n cross join lateral (\n        select count(*) as total_won_cnt\n          from deals as d_lat\n         where d_lat.emp_id = e.emp_id\n           and d_lat.deal_stage = 'won'\n      ) as lat_cnt"
+    },
+    "staging_ddl": {
+      "departments": "CREATE TABLE departments (\n    dept_id integer,\n    parent_dept_id integer,\n    dept_name varchar(100)\n)",
+      "employees": "CREATE TABLE employees (\n    emp_id integer,\n    dept_id integer,\n    emp_name varchar(100),\n    hire_date date\n)",
+      "deals": "CREATE TABLE deals (\n    deal_id integer,\n    emp_id integer,\n    deal_date date,\n    deal_amount decimal(12, 2),\n    deal_stage varchar(50)\n)",
+      "tax_brackets": "CREATE TABLE tax_brackets (\n    region varchar(50),\n    valid_from date,\n    valid_to date,\n    tax_rate decimal(12, 2)\n)"
+    },
+    "staging_inserts": {
+      "departments": [
+        "INSERT INTO departments (dept_id, parent_dept_id, dept_name)\nVALUES\n    (1, null, 'HQ_Core'),\n    (2, 1, 'Sales_Division'),\n    (3, 2, 'Enterprise_Desk')"
+      ],
+      "employees": [
+        "INSERT INTO employees (emp_id, dept_id, emp_name, hire_date)\nVALUES\n    (101, 2, 'Emp_101_Lead', DATE '2025-03-15'),\n    (102, 3, 'Emp_102_Senior', DATE '2025-07-01'),\n    (103, 3, 'Emp_103_Analyst', DATE '2026-01-10')"
+      ],
+      "deals": [
+        "INSERT INTO deals (deal_id, emp_id, deal_date, deal_amount, deal_stage)\nVALUES\n    (9001, 101, DATE '2026-10-05', 150000.00, 'won'),\n    (9002, 101, DATE '2026-10-18', 280000.00, 'won'),\n    (9003, 102, DATE '2026-10-12', 95000.00, 'won'),\n    (9004, 103, DATE '2026-10-20', 50000.00, 'lost')"
+      ],
+      "tax_brackets": [
+        "INSERT INTO tax_brackets (region, valid_from, valid_to, tax_rate)\nVALUES\n    ('RU', DATE '2026-01-01', DATE '2026-10-31', 0.13),\n    ('RU', DATE '2026-10-10', DATE '2026-12-31', 0.15)"
+      ]
+    },
+    "staging_filters": {},
+    "disabled_preds": [],
+    "auto_added_cols": {},
+    "pred_lineage": {},
+    "graph_history": []
+  },
+  "ui_state": {
+    "active_tab": "task",
+    "is_readonly": false,
+    "selected_node_id": "tax_brackets",
+    "layout_dir": "LR",
+    "layout_algo": "boxes",
+    "edge_style": "orthogonal",
+    "manual_positions": {},
+    "collapsed_cards": {},
+    "collapsed_clusters": {},
+    "focused_subgraph_node_id": null,
+    "synth_reports": []
+  }
+}

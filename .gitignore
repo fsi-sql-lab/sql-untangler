@@ -1,0 +1,34 @@
+# Рабочее состояние и логи
+.workspace_state.json
+.workspace_state.json.tmp
+workspace.xml
+*.log
+*.log.*
+
+# Локальные проверки и черновики статей (не для GitHub)
+test_local_sterility_guard.py
+articles/
+seed_saved_demos.py
+
+# В папке saved/ пушим ТОЛЬКО 4 эталонных демо-проекта
+saved/*
+!saved/01_Охота_за_VIP_клиентом/
+!saved/02_Корпоративный_DWH_15_узлов/
+!saved/03_Postgres_Pro_и_Граничные_Кейсы/
+!saved/04_Стресс_тест_105_узлов/
+saved/.active_project.json
+
+# Python и окружения
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# IDE и ОС
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

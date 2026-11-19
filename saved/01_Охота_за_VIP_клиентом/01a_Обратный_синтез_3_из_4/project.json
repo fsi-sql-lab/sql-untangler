@@ -1,0 +1,54 @@
+{
+  "name": "01a_Обратный_синтез_3_из_4",
+  "description": "⏪ Демонстрация Обратного синтеза стейджей (сходимость 3 из 4 строк):\nОткройте «🎲 Данные» ➔ выберите слева фиолетовую витрину mart_vip_report ➔ нажмите «📋 Вставить из буфера / CSV» и вставьте эти 4 строки:\n\nclient_id\tclient_name\tsegment\tregion\tpromo_used\torder_amount\tclient_hash\n101\tClient_101_Alpha\tSMB\tMSK\tWELCOME10\t1500\tany_hash_1\n102\tClient_102_Beta\tCORP\tSPB\tCORP_PRO\t4200\tany_hash_2\n103\tClient_103_Gamma\tSMB\tMSK\tSPRING25\t2800\tany_hash_3\n777\tClient_777_VIP\tVIP\tMSK\tNO_PROMO\t9500\tany_hash_vip\n\nЗатем нажмите «⏪ Подобрать данные в таблицы-источники»: синтезатор автоматически соберёт 3 из 4 строк, пометит MD5(email) как необратимую функцию, а на 4-й строке (Client_777_VIP с NO_PROMO) честно покажет, что её блокирует фильтр p.is_active = 1 в самом запросе!",
+  "created_at": "2026-11-17 23:11:06",
+  "updated_at": "2026-11-19 09:39:11",
+  "dialect": "postgres",
+  "fmt_config": {
+    "preset": "river",
+    "align_mode": "right_column",
+    "keyword_case": "lower",
+    "identifier_case": "lower",
+    "comma_style": "trailing",
+    "select_wrap_mode": "smart",
+    "select_first_col_newline": false,
+    "join_on_align": "under_join",
+    "case_style": "staircase",
+    "group_order_align": "under_cols",
+    "cte_indent": 6,
+    "max_line_len": 100
+  },
+  "last_action_log": "📂 Открыт проект «01a_Обратный_синтез_3_из_4».",
+  "graph": {
+    "queries": {
+      "mart_vip_report": "with cte_clean_clients as (\n      select c.client_id,\n             c.client_name,\n             c.segment,\n             c.region,\n             md5(c.email) as client_hash\n        from stg_clients as c\n       where c.is_blocked = 0\n         and c.region in ('MSK', 'SPB')\n  ),\n     cte_orders_enriched as (\n      select o.order_id,\n             o.client_id,\n             o.order_amount,\n             coalesce(p.promo_code, 'NO_PROMO') as promo_used,\n             coalesce(p.discount_pct, 0) as discount_pct\n        from stg_orders as o\n        left join stg_promos as p\n               on p.promo_id = o.promo_id\n       where o.order_status = 'PAID'\n         and p.is_active = 1\n  )\nselect cl.client_id,\n       cl.client_name,\n       cl.segment,\n       cl.region,\n       oe.promo_used,\n       oe.order_amount,\n       cl.client_hash\n  from cte_clean_clients as cl\n inner join cte_orders_enriched as oe\n         on oe.client_id = cl.client_id\n where oe.order_amount >= 1000"
+    },
+    "baseline_queries": {
+      "mart_vip_report": "with cte_clean_clients as (\n      select c.client_id,\n             c.client_name,\n             c.segment,\n             c.region,\n             md5(c.email) as client_hash\n        from stg_clients as c\n       where c.is_blocked = 0\n         and c.region in ('MSK', 'SPB')\n  ),\n     cte_orders_enriched as (\n      select o.order_id,\n             o.client_id,\n             o.order_amount,\n             coalesce(p.promo_code, 'NO_PROMO') as promo_used,\n             coalesce(p.discount_pct, 0) as discount_pct\n        from stg_orders as o\n        left join stg_promos as p\n               on p.promo_id = o.promo_id\n       where o.order_status = 'PAID'\n         and p.is_active = 1\n  )\nselect cl.client_id,\n       cl.client_name,\n       cl.segment,\n       cl.region,\n       oe.promo_used,\n       oe.order_amount,\n       cl.client_hash\n  from cte_clean_clients as cl\n inner join cte_orders_enriched as oe\n         on oe.client_id = cl.client_id\n where oe.order_amount >= 1000"
+    },
+    "staging_ddl": {
+      "stg_clients": "CREATE TABLE stg_clients (\n    client_id integer,\n    client_name varchar(100),\n    email varchar(100),\n    segment varchar(50),\n    region varchar(50),\n    is_blocked integer\n)",
+      "stg_orders": "CREATE TABLE stg_orders (\n    order_id integer,\n    client_id integer,\n    promo_id integer,\n    order_amount decimal(12, 2),\n    order_status varchar(50)\n)",
+      "stg_promos": "CREATE TABLE stg_promos (\n    promo_id integer,\n    promo_code varchar(50),\n    discount_pct integer,\n    is_active integer\n)"
+    },
+    "staging_inserts": {},
+    "staging_filters": {},
+    "disabled_preds": [],
+    "auto_added_cols": {},
+    "pred_lineage": {},
+    "graph_history": []
+  },
+  "ui_state": {
+    "active_tab": "task",
+    "is_readonly": false,
+    "selected_node_id": "stg_promos",
+    "layout_dir": "LR",
+    "layout_algo": "boxes",
+    "edge_style": "orthogonal",
+    "manual_positions": {},
+    "collapsed_cards": {},
+    "collapsed_clusters": {},
+    "focused_subgraph_node_id": null,
+    "synth_reports": []
+  }
+}
