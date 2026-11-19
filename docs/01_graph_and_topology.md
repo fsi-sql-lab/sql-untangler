@@ -38,7 +38,7 @@ $$\mathcal{U}: \text{AST}(Q) \longrightarrow \{ \mathcal{A}(v_1), \mathcal{A}(v_
    * Если в секции `FROM` или `JOIN` узла $v$ встречается вложенный подзапрос `FROM (SELECT ...) AS sub_alias`, оператор выносит тело подзапроса в новый именованный узел $v_{\text{sub}}$, а в родительском запросе $\mathcal{A}(v)$ заменяет подзапрос на прямую табличную ссылку `FROM sub_alias`.
 
 3. **Декомпозиция веток `UNION / INTERSECT / EXCEPT` (`Unroll Set Branches`):**
-   * Если тело узла $v$ представляет собой дерево бинарных операторов множеств $Q_1 \cup Q_2 \cup \dots \cup Q_m$, каждая листовая ветка $Q_j$ выделяется в отдельный узел $v_{\text{branch\_}j}$, а в самом узле $v$ остаётся чистая сборка `SELECT * FROM branch_1 UNION ALL SELECT * FROM branch_2 ...`.
+   * Если тело узла $v$ представляет собой дерево бинарных операторов множеств $Q_1 \cup Q_2 \cup \dots \cup Q_m$, каждая листовая ветка $Q_j$ выделяется в отдельный узел $v_{\text{branch}, j}$, а в самом узле $v$ остаётся чистая сборка `SELECT * FROM branch_1 UNION ALL SELECT * FROM branch_2 ...`.
 
 ---
 
