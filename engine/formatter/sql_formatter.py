@@ -541,10 +541,18 @@ class CustomSqlFormatter(SqlCommentMixin, SqlExprFormatterMixin):
         proj_items: List[Tuple[str, str]] = []
         has_proj_comments = False
         for p in sel.expressions:
-            clean_p, p_comm = self._pop_all_comments(p, stop_at_compound=True)
-            if p_comm:
-                has_proj_comments = True
-            proj_items.append((self._format_expr(clean_p, proj_indent), p_comm))
+            proj_items: List[Tuple[str, str]] = []
+            has_proj_comments = False
+            for idx, p in enumerate(sel.expressions):
+                clean_p, p_comm = self._pop_all_comments(p, stop_at_compound=True)
+                if p_comm:
+                    has_proj_comments = True
+                item_indent = (
+                    len(sel_kw.splitlines()[-1]) + 1
+                    if (idx == 0 and not first_col_nl)
+                    else proj_indent
+                )
+                proj_items.append((self._format_expr(clean_p, item_indent), p_comm))
 
         proj_strs = [s for s, _ in proj_items]
         has_calc = (

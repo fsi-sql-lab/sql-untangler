@@ -137,7 +137,7 @@ class TestDialectsAndUiContracts(unittest.TestCase):
         self.eng.sync_script_text("SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b;")
         ora_out = self.eng.transpile_final_script("oracle", hide_ddl=True)["final_sql"].lower()
         tsql_out = self.eng.transpile_final_script("tsql", hide_ddl=True)["final_sql"].lower()
-        self.assertIn("row_number() over (partition by a order by a, b)", ora_out)
+        self.assertIn("row_number() over (partition by a order by a, b)", " ".join(ora_out.split()))
         self.assertIn("where _row_number = 1", tsql_out)
 
     def test_strict_dialect_rejects_dblink_in_postgres_and_marks_unsupported_sandbox_in_oracle_and_clickhouse(self) -> None:

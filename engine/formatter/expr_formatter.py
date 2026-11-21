@@ -201,6 +201,9 @@ class SqlExprFormatterMixin:
         if isinstance(expr, exp.Case):
             return self._format_case(expr, col_offset)
 
+        if isinstance(expr, exp.Window):
+            return self._format_window(expr, col_offset)
+
         if isinstance(expr, exp.Subquery):
             extra_sub_args = {
                 k for k, v in expr.args.items() if k not in ("this", "alias", "comments") and v
@@ -287,6 +290,97 @@ class SqlExprFormatterMixin:
 
         lines.append(f"{end_pad}{self._kw('end')}")
         return "\n".join(lines)
+
+    def _format_window(self, win_expr: exp.Window, col_offset: int) -> str:
+        """
+        Форматирует оконную функцию OVER (...):
+        - В стиле «Река» (right_column / group_order_align='under_cols'): выравнивает 'by' под 'by'
+          (partition by ... / order by ... со сдвигом +4 пробела от partition).
+        - В стиле left_standard + indent_4 (classic_ide / dbt_leading): переносит секции с отступом +4.
+        - В compact (join_on_align='inline'): сохраняет в одну строку, если влезает в max_line_len.
+        - Одиночные секции (только PARTITION BY, только ORDER BY, OVER (), OVER w) оставляет в одну строку.
+        """
+        handled_win_args = {"this", "partition_by", "order", "spec", "over", "comments"}
+        extra_win_args = {k for k, v in win_expr.args.items() if k not in handled_win_args and v}
+        over_raw = win_expr.args.get("over")
+        if (
+                extra_win_args
+                or win_expr.args.get("alias")
+                or (over_raw and str(over_raw).upper() != "OVER")
+                or any(getattr(sub, "comments", None) for sub in win_expr.walk())
+        ):
+            return self._apply_casing_outside_quotes(self._render_expr_with_pg_casts(win_expr))
+
+        part_list = win_expr.args.get("partition_by") or []
+        order_c = win_expr.args.get("order")
+        if order_c and {k for k, v in order_c.args.items() if k not in ("expressions", "comments") and v}:
+            return self._apply_casing_outside_quotes(self._render_expr_with_pg_casts(win_expr))
+        order_exprs = list(order_c.expressions) if (order_c and order_c.expressions) else []
+        spec_c = win_expr.args.get("spec")
+
+        clauses_cnt = int(bool(part_list)) + int(bool(order_exprs)) + int(bool(spec_c))
+        if clauses_cnt < 2:
+            return self._apply_casing_outside_quotes(self._render_expr_with_pg_casts(win_expr))
+
+        max_len = int(self.cfg.get("max_line_len", 100))
+        is_compact = self.cfg.get("preset") == "compact" or self.cfg.get("join_on_align") == "inline"
+        if is_compact:
+            single_line = self._apply_casing_outside_quotes(self._render_expr_with_pg_casts(win_expr))
+            if "\n" not in single_line and (col_offset + len(single_line)) <= max_len:
+                return single_line
+
+        func_sql = self._format_expr(win_expr.this, col_offset)
+        over_open = f" {self._kw('over')} ("
+
+        if "\n" in func_sql:
+            open_col = len(func_sql.splitlines()[-1]) + len(over_open)
+        else:
+            open_col = col_offset + len(func_sql) + len(over_open)
+
+        use_indent_block = (
+                self.cfg.get("align_mode") == "left_standard"
+                and self.cfg.get("group_order_align") == "indent_4"
+        )
+
+        if use_indent_block:
+            inner_col = col_offset + 4
+            inner_pad = " " * inner_col
+            close_pad = " " * col_offset
+            w_lines: List[str] = [f"{func_sql}{over_open}"]
+            if part_list:
+                part_sql = ", ".join(self._format_expr(e, inner_col + 13) for e in part_list)
+                w_lines.append(f"{inner_pad}{self._kw('partition by')} {part_sql}")
+            if order_exprs:
+                ord_sql = ", ".join(self._format_expr(e, inner_col + 9) for e in order_exprs)
+                w_lines.append(f"{inner_pad}{self._kw('order by')} {ord_sql}")
+            if spec_c is not None:
+                spec_sql = self._apply_casing_outside_quotes(spec_c.sql(self.dialect)).strip()
+                w_lines.append(f"{inner_pad}{spec_sql}")
+            w_lines.append(f"{close_pad})")
+            return "\n".join(w_lines)
+
+        # Выравнивание «by под by» (partition by ... / order by ... со сдвигом +4 от partition)
+        w_lines = []
+        if part_list:
+            part_sql = ", ".join(self._format_expr(e, open_col + 13) for e in part_list)
+            w_lines.append(f"{func_sql}{over_open}{self._kw('partition by')} {part_sql}")
+            order_col = open_col + 4
+            order_pad = " " * order_col
+            if order_exprs:
+                ord_sql = ", ".join(self._format_expr(e, order_col + 9) for e in order_exprs)
+                w_lines.append(f"{order_pad}{self._kw('order by')} {ord_sql}")
+            if spec_c is not None:
+                spec_sql = self._apply_casing_outside_quotes(spec_c.sql(self.dialect)).strip()
+                w_lines.append(f"{order_pad}{spec_sql}")
+        else:
+            ord_sql = ", ".join(self._format_expr(e, open_col + 9) for e in order_exprs)
+            w_lines.append(f"{func_sql}{over_open}{self._kw('order by')} {ord_sql}")
+            if spec_c is not None:
+                spec_sql = self._apply_casing_outside_quotes(spec_c.sql(self.dialect)).strip()
+                w_lines.append(f"{' ' * open_col}{spec_sql}")
+
+        w_lines[-1] = f"{w_lines[-1]})"
+        return "\n".join(w_lines)
 
     def _apply_casing_outside_quotes(self, s: str) -> str:
         kw_case = self.cfg.get("keyword_case", "lower")

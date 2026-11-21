@@ -1862,6 +1862,55 @@ select top (10) city, total
             else:
                 self.assertIn("and closed_at >= cast('2026-10-01' as date)", snippet.lower())
 
+    def test_14_window_over_partition_order_by_under_by(self) -> None:
+        raw_sql = "select row_number() over (partition by ee order by qq) as x from gr.tt;"
+
+        # 1. River (right_column + under_cols): точное выравнивание «by под by»
+        fmt_river = CustomSqlFormatter(dialect="postgres", config={"preset": "river"})
+        out_river = fmt_river.format_script(raw_sql)
+        expected_river = (
+            "select row_number() over (partition by ee\n"
+            "                              order by qq) as x\n"
+            "  from gr.tt;"
+        )
+        self.assertEqual(out_river, expected_river)
+        assert_lossless_ast(raw_sql, out_river, dialect="postgres")
+        self.assertEqual(out_river, fmt_river.format_script(out_river))
+
+        # 2. Classic IDE (left_standard + indent_4): блочный перенос с отступом +4
+        fmt_ide = CustomSqlFormatter(dialect="postgres", config={"preset": "classic_ide"})
+        out_ide = fmt_ide.format_script(raw_sql)
+        expected_ide = (
+            "SELECT\n"
+            "    ROW_NUMBER() OVER (\n"
+            "        PARTITION BY ee\n"
+            "        ORDER BY qq\n"
+            "    ) AS x\n"
+            "FROM gr.tt;"
+        )
+        self.assertEqual(out_ide, expected_ide)
+        assert_lossless_ast(raw_sql, out_ide, dialect="postgres")
+        self.assertEqual(out_ide, fmt_ide.format_script(out_ide))
+
+        # 3. Compact: короткое окно остаётся на одной строке
+        fmt_compact = CustomSqlFormatter(dialect="postgres", config={"preset": "compact"})
+        out_compact = fmt_compact.format_script(raw_sql)
+        self.assertIn("ROW_NUMBER() OVER (PARTITION BY ee ORDER BY qq) AS x", out_compact)
+        assert_lossless_ast(raw_sql, out_compact, dialect="postgres")
+
+        # 4. Одиночный PARTITION BY без ORDER BY остаётся на одной строке даже в river
+        single_part_sql = "select sum(amount) over (partition by dept_id) as dept_sum from sales;"
+        out_single = fmt_river.format_script(single_part_sql)
+        self.assertIn("sum(amount) over (partition by dept_id) as dept_sum", out_single)
+        assert_lossless_ast(single_part_sql, out_single, dialect="postgres")
+
+        # 5. Точность сдвига «by под by» при SELECT DISTINCT
+        dist_sql = "select distinct row_number() over (partition by ee order by qq) as x from gr.tt;"
+        out_dist = fmt_river.format_script(dist_sql)
+        lines_dist = out_dist.splitlines()
+        self.assertEqual(lines_dist[0].index(" by "), lines_dist[1].index(" by "))
+        assert_lossless_ast(dist_sql, out_dist, dialect="postgres")
+
 if __name__ == "__main__":
     t0 = time.perf_counter()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestSqlFormatterLosslessPostgres)
