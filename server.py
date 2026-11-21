@@ -37,6 +37,7 @@ from engine.mock.mock_data_generator import (
     preview_reverse_dependencies,
 )
 from engine.core.project_manager import ProjectManager
+from engine import APP_VERSION
 
 try:
     import duckdb
@@ -44,12 +45,32 @@ try:
 except ImportError:
     _DUCKDB_ERR_CLS = ()
 
+SQLGLOT_VERSION = getattr(sqlglot, "__version__", "unknown")
+DUCKDB_VERSION = getattr(duckdb, "__version__", "not installed") if _DUCKDB_ERR_CLS else "not installed"
+
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 ERROR_LOG_FILE = os.path.join(BASE_DIR, "untangler_errors.log")
 SLOW_API_THRESHOLD_MS = 1000.0
 
 WORKSPACE_FILE = os.path.join(BASE_DIR, ".workspace_state.json")
+
+
+class _VersionedRotatingFileHandler(RotatingFileHandler):
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            need_header = (not os.path.exists(self.baseFilename)) or (os.path.getsize(self.baseFilename) == 0)
+            if need_header:
+                if self.stream is None:
+                    self.stream = self._open()
+                self.stream.write(
+                    f"=== SQLUntangler v{APP_VERSION} | sqlglot {SQLGLOT_VERSION} | duckdb {DUCKDB_VERSION} ===\n"
+                )
+                self.stream.flush()
+        except OSError as hdr_ex:
+            sys.stderr.write(f"[ErrorLogger] Не удалось записать шапку лога: {hdr_ex}\n")
+        super().emit(record)
 
 
 def _setup_error_logger() -> logging.Logger:
@@ -61,11 +82,11 @@ def _setup_error_logger() -> logging.Logger:
     logger.propagate = False
 
     formatter = logging.Formatter(
-        fmt="%(asctime)s [%(levelname)s] %(message)s",
+        fmt=f"%(asctime)s [%(levelname)s] [v{APP_VERSION}] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
-    file_handler = RotatingFileHandler(
+    file_handler = _VersionedRotatingFileHandler(
         ERROR_LOG_FILE,
         maxBytes=1_048_576,  # 1 МБ (макс. 2 МБ на диске вместе с .log.1)
         backupCount=1,
@@ -357,6 +378,7 @@ class UntanglerRequestHandler(BaseHTTPRequestHandler):
                     ENGINE.transpile_final_script(
                         payload.get("target_dialect"),
                         bool(payload.get("hide_ddl", False)),
+                        payload.get("include_drop"),
                     )
                 )
             elif self.path == "/api/projects_list":
@@ -422,7 +444,7 @@ if __name__ == "__main__":
     os.makedirs(os.path.join(STATIC_DIR, "js"), exist_ok=True)
     port = 8090
     url = f"http://127.0.0.1:{port}"
-    print(f"🚀 SQLUntangler запущен: {url}")
+    print(f"🚀 SQLUntangler v{APP_VERSION} запущен: {url} (sqlglot {SQLGLOT_VERSION}, duckdb {DUCKDB_VERSION})")
     webbrowser.open(url)
     server = ThreadingHTTPServer(("127.0.0.1", port), UntanglerRequestHandler)
     try:

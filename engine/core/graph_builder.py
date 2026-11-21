@@ -20,6 +20,7 @@ from engine.analysis.sugiyama_layout import apply_sugiyama_layout
 from engine.core.dialect_adapter import (
     _adapt_clickhouse_ast,
     _adapt_oracle_ast,
+    collect_untranslatable_features,
     transpile_ctas_for_target_dialect,
 )
 
@@ -174,14 +175,17 @@ class GraphBuilderMixin:
         return out
 
     def transpile_final_script(
-        self, target_dialect: Optional[str] = None, hide_ddl: bool = False
+        self,
+        target_dialect: Optional[str] = None,
+        hide_ddl: bool = False,
+        include_drop: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
         Собирает полный финальный скрипт (DDL + INSERT + создание расчётных витрин)
-        в выбранном целевом диалекте target_dialect для Вкладки 3:
-        - для tsql (MS SQL): DROP TABLE IF EXISTS t; + SELECT ... INTO t FROM ...;
-        - для postgres / oracle: DROP TABLE IF EXISTS t; + CREATE TABLE t AS ...;
-        - для остальных СУБД: CREATE OR REPLACE TABLE t AS ...;
+        в выбранном целевом диалекте target_dialect для Вкладки 3.
+        Если в исходных запросах есть конструкции без точного эквивалента в target_dialect
+        (Oracle CONNECT BY, @dblink, ClickHouse FINAL и др.), добавляет честное предупреждение
+        в SQL-комментарий и в поле warnings ответа.
         """
         target_clean = (target_dialect or self.dialect).lower()
         eff_q = self._get_effective_queries(self.queries, apply_disabled=True)
@@ -201,23 +205,51 @@ class GraphBuilderMixin:
                         ddl_parts.append(raw_block)
 
         parts: List[str] = list(ddl_parts)
+        warnings_list: List[Dict[str, Any]] = []
+
         for t_name, q_sql in transpiled_q.items():
+            table_warns: List[str] = []
+            if target_clean != self.dialect:
+                raw_src_sql = eff_q.get(t_name, "")
+                if raw_src_sql:
+                    try:
+                        src_ast = sqlglot.parse_one(raw_src_sql, read=self.dialect)
+                        table_warns = collect_untranslatable_features(src_ast, self.dialect, target_clean)
+                    except Exception:
+                        table_warns = []
+
             ctas_sql = transpile_ctas_for_target_dialect(
                 table_name=t_name,
                 query_sql=q_sql,
                 source_dialect=target_clean,
                 target_dialect=target_clean,
                 fmt_config=self.fmt_config,
+                include_drop=include_drop,
             )
-            parts.append(
-                f"-- Таблица (Финал [{target_clean.upper()}]): {t_name}\n{ctas_sql}"
-            )
+
+            header_lines = [f"-- Таблица (Финал [{target_clean.upper()}]): {t_name}"]
+            if table_warns:
+                joined_w = ", ".join(table_warns)
+                warn_msg = (
+                    f"В таблице '{t_name}' конструкции [{joined_w}] не имеют точного "
+                    f"автоматического эквивалента при переводе {self.dialect.upper()} ➔ {target_clean.upper()} — "
+                    f"требуется ручная проверка!"
+                )
+                header_lines.append(f"-- ⚠️ ВНИМАНИЕ: {warn_msg}")
+                warnings_list.append({
+                    "table": t_name,
+                    "features": table_warns,
+                    "message": warn_msg,
+                })
+
+            parts.append("\n".join(header_lines) + "\n" + ctas_sql)
 
         return {
             "source_dialect": self.dialect,
             "target_dialect": target_clean,
             "queries": transpiled_q,
             "final_sql": "\n\n".join(parts),
+            "warnings": warnings_list,
         }
 
     def _strip_disabled_in_select(self, sel: exp.Select, nid: str) -> None:

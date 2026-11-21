@@ -11,6 +11,10 @@
     <div class="brand">
       <span class="logo-icon">🧶</span>
       <span class="brand-name">SQLUntangler</span>
+      <span id="app-version-badge"
+            class="badge-pill"
+            style="font-size:11px; padding:1px 7px; font-weight:700; cursor:help;"
+            title="SQLUntangler v0.9.0-beta">v0.9.0-beta</span>
       <select id="top-dialect-select"
               onchange="App.changeDialect(this.value)"
               title="Выберите диалект входного SQL (парсинг, функции и форматирование; локальный расчёт строк выполняется в песочнице DuckDB)"
@@ -529,10 +533,16 @@
           </button>
         </div>
 
-        <label class="chk-pill" id="lbl-diff-hide-ddl">
-          <input type="checkbox" id="chk-diff-hide-ddl" onchange="DiffTab.render()" />
-          🙈 Скрыть данные (CREATE TABLE / INSERT) — показывать только логику расчёта
-        </label>
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <label class="chk-pill" id="lbl-diff-include-drop" title="Добавлять DROP TABLE IF EXISTS перед созданием каждой расчётной таблицы (для всех 9 диалектов)">
+            <input type="checkbox" id="chk-diff-include-drop" checked onchange="DiffTab.onIncludeDropChange(this.checked)" />
+            🗑️ DROP TABLE
+          </label>
+          <label class="chk-pill" id="lbl-diff-hide-ddl">
+            <input type="checkbox" id="chk-diff-hide-ddl" onchange="DiffTab.render()" />
+            🙈 Скрыть данные (CREATE TABLE / INSERT) — показывать только логику расчёта
+          </label>
+        </div>
       </div>
 
       <div id="diff-view-host" class="diff-view-host"></div>

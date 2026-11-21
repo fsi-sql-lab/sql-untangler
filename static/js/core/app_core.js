@@ -273,6 +273,13 @@ window.App = {
     this.updateReportsBadge();
     this.updateSynthReportsBadge();
 
+    const verBadge = document.getElementById("app-version-badge");
+    if (verBadge && this.state && this.state.app_version) {
+      const rv = this.state.runtime_versions || {};
+      verBadge.innerText = `v${this.state.app_version}`;
+      verBadge.title = `SQLUntangler v${this.state.app_version} • sqlglot ${rv.sqlglot || "?"} • duckdb ${rv.duckdb || "?"}`;
+    }
+
     const curAlgo = (this.state && this.state.layout_algo) || "boxes";
     const algoSel = document.getElementById("layout-algo-select");
     if (algoSel) algoSel.value = curAlgo;

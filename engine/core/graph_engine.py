@@ -26,6 +26,7 @@ from engine.formatter import (
     check_lossless_ast,
 )
 from engine.core.workspace_store import load_workspace_from_disk, save_workspace_to_disk
+from engine import APP_VERSION
 
 try:
     import duckdb
@@ -393,6 +394,12 @@ class SQLUntanglerEngine(ASTMutatorMixin, GraphBuilderMixin, DuckDBSandboxMixin)
             ],
             "fmt_config": self.fmt_config,
             "last_log": self.last_action_log,
+            "app_version": APP_VERSION,
+            "runtime_versions": {
+                "app": APP_VERSION,
+                "sqlglot": getattr(sqlglot, "__version__", "unknown"),
+                "duckdb": getattr(duckdb, "__version__", "not installed") if HAS_DUCKDB else "not installed",
+            },
         }
 
         if getattr(self, "project_manager", None) is not None:

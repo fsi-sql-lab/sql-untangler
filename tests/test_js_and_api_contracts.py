@@ -369,5 +369,49 @@ class TestJsAndApiContracts(unittest.TestCase):
         self.assertEqual(state_after["execution"]["x1"]["count"], cnt_x1_before)
         self.assertEqual(state_after["execution"]["x2"]["count"], cnt_x2_before)
 
+    def test_10_version_untranslatable_warnings_and_drop_table_toggle(self) -> None:
+        from engine import APP_VERSION
+        from engine.core.dialect_adapter import transpile_ctas_for_target_dialect
+        from engine.core.graph_engine import SQLUntanglerEngine
+
+        self.assertEqual(APP_VERSION, "0.9.0-beta")
+
+        # 1. Версия и runtime_versions в build_graph_state + в index.html
+        eng = SQLUntanglerEngine(dialect="postgres")
+        st = eng.sync_script_text("SELECT 1 AS a;")
+        self.assertEqual(st["app_version"], APP_VERSION)
+        self.assertIn("sqlglot", st["runtime_versions"])
+        self.assertIn("duckdb", st["runtime_versions"])
+        html_text = INDEX_HTML_PATH.read_text(encoding="utf-8")
+        self.assertIn('id="app-version-badge"', html_text)
+        self.assertIn('id="chk-diff-include-drop"', html_text)
+
+        # 2. Выключатель DROP TABLE для всех 9 диалектов
+        all_9 = ("postgres", "clickhouse", "oracle", "snowflake", "tsql", "bigquery", "spark", "trino", "duckdb")
+        for d in all_9:
+            sql_with_drop = transpile_ctas_for_target_dialect("m1", "SELECT 1 AS a", "postgres", d, include_drop=True)
+            sql_no_drop = transpile_ctas_for_target_dialect("m1", "SELECT 1 AS a", "postgres", d, include_drop=False)
+            self.assertIn("drop table if exists m1", sql_with_drop.lower(),
+                          f"Диалект {d} с include_drop=True должен содержать DROP TABLE")
+            self.assertNotIn("drop table", sql_no_drop.lower(),
+                             f"Диалект {d} с include_drop=False НЕ должен содержать DROP TABLE")
+
+        # 3. Честные предупреждения при транспиляции Oracle CONNECT BY / @dblink и ClickHouse FINAL в Postgres
+        eng_ora = SQLUntanglerEngine(dialect="oracle")
+        eng_ora.sync_script_text(
+            "CREATE TABLE t_hier AS SELECT id, parent_id FROM emp@remote_db START WITH parent_id IS NULL CONNECT BY PRIOR id = parent_id;"
+        )
+        tr_ora = eng_ora.transpile_final_script(target_dialect="postgres", hide_ddl=True)
+        self.assertTrue(len(tr_ora["warnings"]) >= 1,
+                        "Транспиляция Oracle CONNECT BY/@dblink в Postgres должна выдавать warnings!")
+        self.assertIn("ВНИМАНИЕ", tr_ora["final_sql"])
+
+        eng_ch = SQLUntanglerEngine(dialect="clickhouse")
+        eng_ch.sync_script_text("CREATE TABLE t_ch AS SELECT id FROM events FINAL;")
+        tr_ch = eng_ch.transpile_final_script(target_dialect="postgres", hide_ddl=True)
+        self.assertTrue(len(tr_ch["warnings"]) >= 1,
+                        "Транспиляция ClickHouse FINAL в Postgres должна выдавать warnings!")
+        self.assertIn("ClickHouse FINAL", tr_ch["final_sql"])
+
 if __name__ == "__main__":
     unittest.main()

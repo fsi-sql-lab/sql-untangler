@@ -20,6 +20,8 @@ window.DiffTab = {
   transpiledFinalSql: null,
   lastFinalRawText: "",
   reportsSortOrder: "newest",
+  transpileWarnings: [],
+  includeDropTable: localStorage.getItem("sqlu_diff_include_drop") !== "0",
 
   toggleReportsSortOrder() {
     this.reportsSortOrder = this.reportsSortOrder === "newest" ? "oldest" : "newest";
@@ -36,12 +38,25 @@ window.DiffTab = {
     this.render();
   },
 
+  onIncludeDropChange(checked) {
+    this.includeDropTable = Boolean(checked);
+    localStorage.setItem("sqlu_diff_include_drop", this.includeDropTable ? "1" : "0");
+    this.transpiledSig = null;
+    this.render();
+  },
+
   syncHideDdlCheckboxVisibility() {
+    const hideControls = this.mode === "data" || this.mode === "reports";
     const chk = document.getElementById("chk-diff-hide-ddl");
-    if (!chk) return;
-    const lbl = chk.closest("label");
-    if (lbl) {
-      lbl.style.display = (this.mode === "data" || this.mode === "reports") ? "none" : "inline-flex";
+    if (chk) {
+      const lbl = chk.closest("label");
+      if (lbl) lbl.style.display = hideControls ? "none" : "inline-flex";
+    }
+    const dropChk = document.getElementById("chk-diff-include-drop");
+    if (dropChk) {
+      dropChk.checked = this.includeDropTable;
+      const dropLbl = dropChk.closest("label");
+      if (dropLbl) dropLbl.style.display = hideControls ? "none" : "inline-flex";
     }
   },
 
@@ -49,6 +64,7 @@ window.DiffTab = {
     this.targetDialect = "";
     this.transpiledFinalSql = null;
     this.transpiledSig = null;
+    this.transpileWarnings = [];
   },
 
   async onTargetDialectChange(newDialect) {
@@ -56,10 +72,12 @@ window.DiffTab = {
     const srcDialect = (App.state && App.state.dialect) ? App.state.dialect : "postgres";
     const hideDdlChk = document.getElementById("chk-diff-hide-ddl");
     const hideDdl = hideDdlChk ? hideDdlChk.checked : false;
+    const includeDrop = Boolean(this.includeDropTable);
 
     if (!this.targetDialect || this.targetDialect === srcDialect) {
       this.transpiledFinalSql = null;
       this.transpiledSig = null;
+      this.transpileWarnings = [];
       this.render();
       return;
     }
@@ -67,18 +85,25 @@ window.DiffTab = {
     const res = await App.apiPost("/api/transpile_final", {
       target_dialect: this.targetDialect,
       hide_ddl: hideDdl,
+      include_drop: includeDrop,
     });
     if (!res || res.error) {
       this.transpiledFinalSql = null;
+      this.transpileWarnings = [];
       if (res && !res._network_error) {
         App.showToast(`⛔ Ошибка транспиляции: ${res.error}`);
       }
       return;
     }
     this.transpiledFinalSql = res.final_sql || "";
-    this.transpiledSig = `${srcDialect}|${this.targetDialect}|${hideDdl}|${JSON.stringify(App.state.queries || {})}`;
+    this.transpileWarnings = Array.isArray(res.warnings) ? res.warnings : [];
+    this.transpiledSig = `${srcDialect}|${this.targetDialect}|${hideDdl}|${includeDrop}|${JSON.stringify(App.state.queries || {})}`;
     this.render();
-    App.showToast(`🔄 Финальный скрипт переведён: ${srcDialect.toUpperCase()} ➔ ${this.targetDialect.toUpperCase()}`);
+    if (this.transpileWarnings.length > 0) {
+      App.showToast(`⚠️ Переведено ${srcDialect.toUpperCase()} ➔ ${this.targetDialect.toUpperCase()} с предупреждениями (${this.transpileWarnings.length})`);
+    } else {
+      App.showToast(`🔄 Финальный скрипт переведён: ${srcDialect.toUpperCase()} ➔ ${this.targetDialect.toUpperCase()}`);
+    }
   },
 
   async copyFinalScriptToClipboard(which = "target") {
@@ -170,11 +195,14 @@ window.DiffTab = {
     const isUpper = Boolean(
       App.state && App.state.fmt_config && App.state.fmt_config.keyword_case === "upper"
     );
+    const includeDrop = Boolean(this.includeDropTable);
+    const dropKw = isUpper ? "DROP TABLE IF EXISTS" : "drop table if exists";
+    const createKw = isUpper ? "CREATE TABLE" : "create table";
+    const createOrReplaceKw = isUpper ? "CREATE OR REPLACE TABLE" : "create or replace table";
+    const asKw = isUpper ? "AS" : "as";
+    const intoKw = isUpper ? "INTO" : "into";
 
     if (d === "tsql") {
-      const dropKw = isUpper ? "DROP TABLE IF EXISTS" : "drop table if exists";
-      const intoKw = isUpper ? "INTO" : "into";
-      // Находим последний верхнеуровневый FROM (после всех CTE), чтобы не вставить INTO внутрь WITH (...)
       const matches = [...cleanSql.matchAll(/^(\s*)(from\b)/gim)];
       let tsqlBody = cleanSql;
       if (matches.length > 0) {
@@ -186,18 +214,17 @@ window.DiffTab = {
           `${indent}${intoKw} ${tbl}` +
           cleanSql.slice(idx);
       }
-      return `${dropKw} ${tbl};\n${tsqlBody};`;
+      return includeDrop ? `${dropKw} ${tbl};\n${tsqlBody};` : `${tsqlBody};`;
     }
 
-    if (d === "postgres" || d === "oracle") {
-      const dropKw = isUpper ? "DROP TABLE IF EXISTS" : "drop table if exists";
-      const createKw = isUpper ? "CREATE TABLE" : "create table";
-      const asKw = isUpper ? "AS" : "as";
+    if (includeDrop) {
       return `${dropKw} ${tbl};\n${createKw} ${tbl} ${asKw}\n${cleanSql};`;
     }
 
-    const createOrReplaceKw = isUpper ? "CREATE OR REPLACE TABLE" : "create or replace table";
-    const asKw = isUpper ? "AS" : "as";
+    if (d === "postgres" || d === "oracle") {
+      return `${createKw} ${tbl} ${asKw}\n${cleanSql};`;
+    }
+
     return `${createOrReplaceKw} ${tbl} ${asKw}\n${cleanSql};`;
   },
 
@@ -473,7 +500,7 @@ window.DiffTab = {
     }
 
     if (this.mode === "final") {
-      const expectedSig = `${srcDialect}|${this.targetDialect}|${hideDdl}|${JSON.stringify(currQ)}`;
+      const expectedSig = `${srcDialect}|${this.targetDialect}|${hideDdl}|${Boolean(this.includeDropTable)}|${JSON.stringify(currQ)}`;
       if (this.targetDialect && this.targetDialect !== srcDialect && this.transpiledSig !== expectedSig) {
         this.onTargetDialectChange(this.targetDialect);
         return;
@@ -524,6 +551,17 @@ window.DiffTab = {
           )
         : `<pre class="full-script-pre">${EditorTab.colorizeSql(sourceFinalSql)}</pre>`;
 
+      const warningsBannerHtml =
+       isDifferentDialect && Array.isArray(this.transpileWarnings) && this.transpileWarnings.length > 0
+         ? `<div style="background:var(--yellow-bg); border:1.5px solid var(--yellow); color:var(--yellow); border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:12.5px;">
+              <div style="font-weight:800; margin-bottom:4px;">
+                ⚠️ Внимание: обнаружены непереводимые конструкции (${srcDialect.toUpperCase()} ➔ ${this.targetDialect.toUpperCase()})
+              </div>
+              ${this.transpileWarnings
+                .map((w) => `<div style="margin-top:2px;">• ${App.esc(w.message || "")}</div>`)
+                .join("")}
+            </div>`
+         : "";
       host.innerHTML = `
         <div class="sql-toolbar" style="justify-content:space-between; flex-shrink:0; margin-bottom:10px;">
           <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
@@ -540,6 +578,7 @@ window.DiffTab = {
             </button>
           </div>
         </div>
+        ${warningsBannerHtml}
         ${bodyHtml}
       `;
       return;

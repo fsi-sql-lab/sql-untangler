@@ -185,6 +185,57 @@ def collect_dialect_specific_features(ast: Optional[exp.Expression], dialect: st
     return uniq
 
 
+def collect_untranslatable_features(
+    ast: Optional[exp.Expression], source_dialect: str, target_dialect: str
+) -> List[str]:
+    """
+    Возвращает список конструкций исходного диалекта, которые не имеют точного
+    автоматического эквивалента в целевом диалекте при транспиляции (Вкладка 3).
+    """
+    if ast is None:
+        return []
+    src_d = (source_dialect or "postgres").lower()
+    tgt_d = (target_dialect or src_d).lower()
+    if src_d == tgt_d:
+        return []
+
+    reasons: List[str] = []
+
+    if tgt_d != "clickhouse" and list(ast.find_all(exp.Final)):
+        reasons.append("ClickHouse FINAL")
+
+    for sel in ast.find_all(exp.Select):
+        if tgt_d not in ("oracle", "snowflake") and sel.args.get("connect"):
+            reasons.append("START WITH / CONNECT BY (требуется WITH RECURSIVE)")
+        if tgt_d != "clickhouse" and sel.args.get("settings"):
+            reasons.append("ClickHouse SETTINGS")
+        grp = sel.args.get("group")
+        if tgt_d != "clickhouse" and grp and grp.args.get("totals"):
+            reasons.append("GROUP BY ... WITH TOTALS")
+        if src_d in ("clickhouse", "spark") and tgt_d not in ("clickhouse", "spark") and sel.args.get("laterals"):
+            reasons.append("ARRAY JOIN / LATERAL VIEW")
+
+    for tbl in ast.find_all(exp.Table):
+        if tgt_d != "oracle":
+            t_sql = tbl.sql(src_d)
+            al_node = tbl.args.get("alias")
+            has_param_dblink = al_node is not None and (
+                isinstance(al_node.this, exp.Parameter)
+                or any(isinstance(x, exp.Parameter) for x in al_node.walk())
+            )
+            if "@" in t_sql or has_param_dblink:
+                reasons.append(f"Oracle DBLink ({t_sql})")
+        if tbl.args.get("when") or tbl.args.get("version"):
+            reasons.append("Time Travel (AT / BEFORE / VERSIONS)")
+        if tgt_d in ("postgres", "clickhouse") and tbl.args.get("pivots"):
+            reasons.append("PIVOT / UNPIVOT")
+
+    uniq: List[str] = []
+    for r in reasons:
+        if r not in uniq:
+            uniq.append(r)
+    return uniq
+
 def diagnose_duckdb_execution_error(
     err: Exception, ast: Optional[exp.Expression], dialect: str
 ) -> Optional[SandboxUnsupportedError]:
@@ -460,12 +511,14 @@ def transpile_ctas_for_target_dialect(
     source_dialect: str,
     target_dialect: str,
     fmt_config: Optional[dict] = None,
+    include_drop: Optional[bool] = None,
 ) -> str:
     """
-    Генерирует идемпотентное создание расчётной таблицы из SELECT для всех 9 диалектов:
-    - tsql (MS SQL): DROP TABLE IF EXISTS t; + SELECT ... INTO t FROM ...;
-    - postgres / oracle: DROP TABLE IF EXISTS t; + CREATE TABLE t AS SELECT ...;
-    - clickhouse / snowflake / bigquery / spark / trino / duckdb: CREATE OR REPLACE TABLE t AS SELECT ...;
+    Генерирует создание расчётной таблицы из SELECT для всех 9 диалектов:
+    - include_drop=True:  DROP TABLE IF EXISTS t; + CREATE TABLE t AS ... (для tsql: SELECT ... INTO t)
+    - include_drop=False: без DROP TABLE (tsql: SELECT ... INTO t, postgres/oracle: CREATE TABLE t AS,
+                          остальные 6: CREATE OR REPLACE TABLE t AS)
+    - include_drop=None:  авто-режим (DROP TABLE для tsql/postgres/oracle, CREATE OR REPLACE для остальных).
     """
     from engine.formatter import CustomSqlFormatter
 
@@ -488,9 +541,13 @@ def transpile_ctas_for_target_dialect(
         flags=re.IGNORECASE,
     )
 
+    drop_kw = "DROP TABLE IF EXISTS" if is_upper else "drop table if exists"
+    create_kw = "CREATE TABLE" if is_upper else "create table"
+    cr_kw = "CREATE OR REPLACE TABLE" if is_upper else "create or replace table"
+    as_kw = "AS" if is_upper else "as"
+    into_kw = "INTO" if is_upper else "into"
+
     if tgt_d == "tsql":
-        drop_kw = "DROP TABLE IF EXISTS" if is_upper else "drop table if exists"
-        into_kw = "INTO" if is_upper else "into"
         matches = list(re.finditer(r"^(\s*)(from\b)", formatted_select, flags=re.IGNORECASE | re.MULTILINE))
         if matches:
             last_m = matches[-1]
@@ -503,14 +560,20 @@ def transpile_ctas_for_target_dialect(
             )
         else:
             tsql_body = formatted_select
+        if include_drop is False:
+            return f"{tsql_body};"
         return f"{drop_kw} {t_clean};\n{tsql_body};"
 
-    if tgt_d in ("postgres", "oracle"):
-        drop_kw = "DROP TABLE IF EXISTS" if is_upper else "drop table if exists"
-        create_kw = "CREATE TABLE" if is_upper else "create table"
-        as_kw = "AS" if is_upper else "as"
+    if include_drop is True:
         return f"{drop_kw} {t_clean};\n{create_kw} {t_clean} {as_kw}\n{formatted_select};"
 
-    cr_kw = "CREATE OR REPLACE TABLE" if is_upper else "create or replace table"
-    as_kw = "AS" if is_upper else "as"
+    if include_drop is False:
+        if tgt_d in ("postgres", "oracle"):
+            return f"{create_kw} {t_clean} {as_kw}\n{formatted_select};"
+        return f"{cr_kw} {t_clean} {as_kw}\n{formatted_select};"
+
+    # include_drop is None (авто-режим по умолчанию)
+    if tgt_d in ("postgres", "oracle"):
+        return f"{drop_kw} {t_clean};\n{create_kw} {t_clean} {as_kw}\n{formatted_select};"
+
     return f"{cr_kw} {t_clean} {as_kw}\n{formatted_select};"
