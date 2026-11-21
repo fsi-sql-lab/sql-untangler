@@ -19,6 +19,7 @@ DEFAULT_FMT_CONFIG: Dict[str, Any] = {
     "join_on_align": "under_join",        # 'under_join' | 'indent_4' | 'inline'
     "case_style": "staircase",            # 'staircase' | 'flat'
     "group_order_align": "under_cols",    # 'under_cols' | 'indent_4'
+    "logic_op_style": "leading",          # 'leading' | 'trailing'
     "cte_indent": 6,                      # 2 | 4 | 6
     "max_line_len": 100,                  # 80..200
 }
@@ -35,6 +36,7 @@ FMT_PRESETS: Dict[str, Dict[str, Any]] = {
         "join_on_align": "under_join",
         "case_style": "staircase",
         "group_order_align": "under_cols",
+        "logic_op_style": "leading",
         "cte_indent": 6,
         "max_line_len": 100,
     },
@@ -49,6 +51,7 @@ FMT_PRESETS: Dict[str, Dict[str, Any]] = {
         "join_on_align": "indent_4",
         "case_style": "flat",
         "group_order_align": "indent_4",
+        "logic_op_style": "leading",
         "cte_indent": 4,
         "max_line_len": 100,
     },
@@ -63,6 +66,7 @@ FMT_PRESETS: Dict[str, Dict[str, Any]] = {
         "join_on_align": "indent_4",
         "case_style": "flat",
         "group_order_align": "indent_4",
+        "logic_op_style": "leading",
         "cte_indent": 4,
         "max_line_len": 100,
     },
@@ -77,6 +81,7 @@ FMT_PRESETS: Dict[str, Dict[str, Any]] = {
         "join_on_align": "inline",
         "case_style": "flat",
         "group_order_align": "under_cols",
+        "logic_op_style": "leading",
         "cte_indent": 2,
         "max_line_len": 180,
     },

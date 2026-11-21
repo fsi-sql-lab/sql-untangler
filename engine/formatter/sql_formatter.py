@@ -11,7 +11,7 @@ import sqlglot
 from sqlglot import exp
 
 from engine.core.script_parser import split_sql_with_spans
-from engine.formatter.comments import SqlCommentMixin
+from engine.formatter.comments import BLOCK_COMMENT_TAG, SqlCommentMixin
 from engine.formatter.expr_formatter import SqlExprFormatterMixin
 from engine.formatter.presets import (
     DEFAULT_FMT_CONFIG,
@@ -81,7 +81,7 @@ class CustomSqlFormatter(SqlCommentMixin, SqlExprFormatterMixin):
             return pad + " " + k
         return pad + k.rjust(6)
 
-    def format_script(self, raw_sql: str) -> str:
+    def format_script(self, raw_sql: str, preserve_semicolon: bool = False) -> str:
         spans = split_sql_with_spans(raw_sql)
         if not spans:
             return raw_sql.strip()
@@ -91,13 +91,15 @@ class CustomSqlFormatter(SqlCommentMixin, SqlExprFormatterMixin):
         for s_pos, e_pos, chunk in spans:
             leading_comments = raw_sql[prev_end:s_pos].strip()
             prev_end = e_pos
+            has_semicolon = chunk.rstrip().endswith(";")
             clean_chunk = chunk.rstrip(";").strip()
+            sfx = ";" if (not preserve_semicolon or has_semicolon) else ""
             try:
                 tagged_chunk = self._tag_block_comments_in_sql(clean_chunk)
                 ast = sqlglot.parse_one(tagged_chunk, read=self.dialect)
-                stmt_sql = self.format_statement(ast) + ";"
+                stmt_sql = self.format_statement(ast) + sfx
             except Exception:
-                stmt_sql = chunk if chunk.endswith(";") else chunk + ";"
+                stmt_sql = chunk if (preserve_semicolon or chunk.endswith(";")) else chunk + ";"
 
             if leading_comments:
                 stmt_sql = f"{leading_comments}\n{stmt_sql}"
@@ -790,28 +792,53 @@ class CustomSqlFormatter(SqlCommentMixin, SqlExprFormatterMixin):
         if join_on_mode == "indent_4":
             on_prefix = f"{pad}    {self._kw('on')}"
             and_prefix = f"{pad}    {self._kw('and')}"
+            or_prefix = f"{pad}    {self._kw('or')}"
             using_prefix = f"{pad}    {self._kw('using')}"
             expr_indent = base_indent + 7
+            trailing_cont_indent = base_indent + 4
         elif self.cfg.get("align_mode") == "left_standard":
             join_end = len(j_prefix)
             on_prefix = f"{' ' * max(base_indent + 2, join_end - 2)}{self._kw('on')}"
             and_prefix = f"{' ' * max(base_indent + 2, join_end - 3)}{self._kw('and')}"
+            or_prefix = f"{' ' * max(base_indent + 2, join_end - 2)}{self._kw('or')}"
             using_prefix = f"{' ' * max(base_indent + 2, join_end - 5)}{self._kw('using')}"
             expr_indent = join_end + 1
+            trailing_cont_indent = len(on_prefix) + 1
         else:
             on_prefix = f"{pad}{' ' * 9}{self._kw('on')}"
             and_prefix = f"{pad}{' ' * 8}{self._kw('and')}"
+            or_prefix = f"{pad}{' ' * 9}{self._kw('or')}"
             using_prefix = f"{pad}{' ' * 6}{self._kw('using')}"
             expr_indent = base_indent + 12
+            trailing_cont_indent = len(on_prefix) + 1
 
         j_lines = [f"{lead_comm_lines}{j_prefix} {tbl_str}"]
 
         if on_expr:
-            preds = self._split_and_flat(on_expr)
-            for idx, p in enumerate(preds):
-                clean_p, p_comm = self._pop_all_comments(p, stop_at_compound=True)
-                kw_p = on_prefix if idx == 0 else and_prefix
-                j_lines.append(f"{kw_p} {self._format_expr(clean_p, expr_indent)}{p_comm}")
+            is_trailing = self.cfg.get("logic_op_style", "leading") == "trailing"
+            op_cls = exp.Or if isinstance(on_expr, exp.Or) else exp.And
+            op_kw = self._kw("or" if op_cls is exp.Or else "and")
+            if op_cls is exp.Or and not is_trailing and not self._has_any_comments(on_expr):
+                preds = [on_expr.copy()]
+            else:
+                preds = self._split_logic_flat(on_expr, op_cls)
+
+            if is_trailing:
+                cont_pad = " " * trailing_cont_indent
+                for idx, p in enumerate(preds):
+                    is_last = idx == len(preds) - 1
+                    trailing_sfx = f" {op_kw}" if not is_last else ""
+                    item_indent = (len(on_prefix) + 1) if idx == 0 else trailing_cont_indent
+                    item_sql = self._format_predicate_item(p, item_indent, trailing_op_suffix=trailing_sfx)
+                    prefix = f"{on_prefix} " if idx == 0 else cont_pad
+                    j_lines.append(f"{prefix}{item_sql}")
+            else:
+                cont_kw_prefix = or_prefix if op_cls is exp.Or else and_prefix
+                for idx, p in enumerate(preds):
+                    kw_p = on_prefix if idx == 0 else cont_kw_prefix
+                    item_indent = (len(kw_p) + 1) if self._is_paren_logic_group(p) else expr_indent
+                    item_sql = self._format_predicate_item(p, item_indent, trailing_op_suffix="")
+                    j_lines.append(f"{kw_p} {item_sql}")
 
         if using_list:
             u_parts = []
@@ -825,23 +852,145 @@ class CustomSqlFormatter(SqlCommentMixin, SqlExprFormatterMixin):
 
         return "\n".join(j_lines)
 
-    def _format_where_or_having(
-        self,
-        clause_name: str,
-        expr: exp.Expression,
-        base_indent: int,
-        clause_comments: Optional[List[str]] = None,
+    @staticmethod
+    def _is_paren_logic_group(node: exp.Expression) -> bool:
+        if not isinstance(node, exp.Paren) or node.this is None:
+            return False
+        extra_args = {k for k, v in node.args.items() if k not in ("this", "comments") and v}
+        if extra_args:
+            return False
+        return isinstance(node.this, (exp.Or, exp.And))
+
+    @staticmethod
+    def _has_any_comments(node: exp.Expression) -> bool:
+        for sub in node.walk():
+            comms = getattr(sub, "comments", None)
+            if comms and any(c and c.replace(BLOCK_COMMENT_TAG, "").strip() for c in comms):
+                return True
+        return False
+
+    def _format_logic_group_lines(self, expr: exp.Expression, inner_indent: int) -> str:
+        is_trailing = self.cfg.get("logic_op_style", "leading") == "trailing"
+        op_cls = exp.Or if isinstance(expr, exp.Or) else exp.And
+        op_kw = self._kw("or" if op_cls is exp.Or else "and")
+        parts = self._split_logic_flat(expr, op_cls)
+        pad = " " * inner_indent
+        lines: List[str] = []
+
+        for idx, part in enumerate(parts):
+            is_last = idx == len(parts) - 1
+            if is_trailing:
+                trailing_sfx = f" {op_kw}" if not is_last else ""
+                item_sql = self._format_predicate_item(part, inner_indent, trailing_op_suffix=trailing_sfx)
+                lines.append(f"{pad}{item_sql}")
+            else:
+                if idx == 0:
+                    item_sql = self._format_predicate_item(part, inner_indent, trailing_op_suffix="")
+                    lines.append(f"{pad}{item_sql}")
+                else:
+                    op_pad = " " * max(0, inner_indent - len(op_kw) - 1)
+                    item_sql = self._format_predicate_item(part, inner_indent, trailing_op_suffix="")
+                    lines.append(f"{op_pad}{op_kw} {item_sql}")
+        return "\n".join(lines)
+
+    def _format_predicate_item(
+            self,
+            pred: exp.Expression,
+            item_indent: int,
+            trailing_op_suffix: str = "",
     ) -> str:
-        preds = self._split_and_flat(expr)
-        out: List[str] = []
+        """
+        Форматирует предикат и безопасно ставит trailing-оператор (and/or) строго ДО комментария.
+        Для сгруппированных в скобки логических выражений (a = 1 OR b = 2) поддерживает
+        многострочное форматирование с сохранением комментариев на каждой ветке.
+        """
+        is_trailing = self.cfg.get("logic_op_style", "leading") == "trailing"
+        max_len = int(self.cfg.get("max_line_len", 100))
+
+        if self._is_paren_logic_group(pred):
+            paren_copy = pred.copy()
+            paren_own_comms = self._pop_own_comments(paren_copy)
+            paren_comm_eol = self._format_comment_list_eol(paren_own_comms)
+            inner_has_comms = self._has_any_comments(paren_copy.this)
+
+            should_multiline = is_trailing or inner_has_comms
+            if not should_multiline:
+                one_line_inner = self._format_expr(paren_copy.this, item_indent + 1)
+                if "\n" in one_line_inner or (
+                        item_indent + 2 + len(one_line_inner) + len(trailing_op_suffix)) > max_len:
+                    should_multiline = True
+                else:
+                    return f"({one_line_inner}){trailing_op_suffix}{paren_comm_eol}"
+
+            inner_indent = item_indent + 2
+            inner_lines = self._format_logic_group_lines(paren_copy.this, inner_indent)
+            close_pad = " " * item_indent
+            return f"(\n{inner_lines}\n{close_pad}){trailing_op_suffix}{paren_comm_eol}"
+
+        clean_p, p_comm = self._pop_all_comments(pred, stop_at_compound=True)
+        expr_sql = self._format_expr(clean_p, item_indent)
+        return f"{expr_sql}{trailing_op_suffix}{p_comm}"
+
+    def _format_where_or_having(
+            self,
+            clause_name: str,
+            expr: exp.Expression,
+            base_indent: int,
+            clause_comments: Optional[List[str]] = None,
+    ) -> str:
+        is_trailing = self.cfg.get("logic_op_style", "leading") == "trailing"
+        is_left = self.cfg.get("align_mode") == "left_standard"
+        op_cls = exp.Or if isinstance(expr, exp.Or) else exp.And
+        op_word = "or" if op_cls is exp.Or else "and"
+        op_kw = self._kw(op_word)
+
+        if op_cls is exp.Or and not is_trailing and not self._has_any_comments(expr):
+            preds = [expr.copy()]
+        else:
+            preds = self._split_logic_flat(expr, op_cls)
+
         hdr_inline = self._format_comment_list_inline(clause_comments or [])
+        first_kw_aligned = self._align_kw(clause_name, base_indent)
+        first_kw_with_comm = f"{first_kw_aligned}{hdr_inline}" if hdr_inline else first_kw_aligned
+        first_expr_indent = len(first_kw_with_comm) + 1
+
+        if is_trailing:
+            cont_indent = (base_indent + 4) if is_left else (len(first_kw_aligned) + 1)
+            cont_pad = " " * cont_indent
+            out: List[str] = []
+            for idx, p in enumerate(preds):
+                is_last = idx == len(preds) - 1
+                trailing_sfx = f" {op_kw}" if not is_last else ""
+                item_indent = first_expr_indent if idx == 0 else cont_indent
+                item_sql = self._format_predicate_item(p, item_indent, trailing_op_suffix=trailing_sfx)
+                prefix = f"{first_kw_with_comm} " if idx == 0 else cont_pad
+                out.append(f"{prefix}{item_sql}")
+            return "\n".join(out)
+
+        out = []
         for idx, p in enumerate(preds):
-            clean_p, p_comm = self._pop_all_comments(p, stop_at_compound=True)
-            kw_str = self._align_kw(clause_name if idx == 0 else "and", base_indent)
-            if idx == 0 and hdr_inline:
-                kw_str = f"{kw_str}{hdr_inline}"
-            out.append(f"{kw_str} {self._format_expr(clean_p, base_indent + 7)}{p_comm}")
+            kw_str = first_kw_with_comm if idx == 0 else self._align_kw(op_word, base_indent)
+            item_indent = (len(kw_str) + 1) if self._is_paren_logic_group(p) else (base_indent + 7)
+            item_sql = self._format_predicate_item(p, item_indent, trailing_op_suffix="")
+            out.append(f"{kw_str} {item_sql}")
         return "\n".join(out)
+
+    def _split_logic_flat(self, expr: exp.Expression, op_cls: type = exp.And) -> List[exp.Expression]:
+        if isinstance(expr, op_cls):
+            expr_copy = expr.copy()
+            op_comms = self._pop_own_comments(expr_copy)
+            left_parts = self._split_logic_flat(expr_copy.left, op_cls)
+            if op_comms and left_parts:
+                last_left = left_parts[-1].copy()
+                existing = list(getattr(last_left, "comments", None) or [])
+                last_left.comments = existing + op_comms
+                left_parts[-1] = last_left
+            right_parts = self._split_logic_flat(expr_copy.right, op_cls)
+            return left_parts + right_parts
+        return [expr.copy()]
+
+    def _split_and_flat(self, expr: exp.Expression) -> List[exp.Expression]:
+        return self._split_logic_flat(expr, exp.And)
 
     def _split_and_flat(self, expr: exp.Expression) -> List[exp.Expression]:
         if isinstance(expr, exp.And):

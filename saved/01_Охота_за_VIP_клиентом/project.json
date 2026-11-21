@@ -2,7 +2,7 @@
   "name": "01_Охота_за_VIP_клиентом",
   "description": "🎯 Сценарий демонстрации (Граф, Аудит рисков, Сыщик и Drag & Drop):\n1. Перейдите на Вкладку 2 («Распутыватель и Сыщик») и нажмите «✂️ Расплести все CTE».\n2. Нажмите «⚠️ Риски» в шапке: автоаудит подсветит ловушку LEFT JOIN в WHERE (p.is_active = 1 в cte_orders_enriched).\n3. Откройте «🕵️ Сыщик» ➔ Режим №1 (Почему нет данных в mart_vip_report) ➔ условие: client_id = 777.\n4. Перетащите мышкой условие p.is_active = 1 из WHERE внутрь блока LEFT JOIN stg_promos ON ... ➔ клиент Client_777_VIP вернётся в витрину (4 строки вместо 3)!\n5. Для демонстрации Обратного синтеза с нуля (3 из 4 строк) переключитесь во вложенную ветку «01a_Обратный_синтез_3_из_4» слева.",
   "created_at": "2026-11-19 16:25:24",
-  "updated_at": "2026-11-20 19:18:24",
+  "updated_at": "2026-11-21 20:15:18",
   "dialect": "postgres",
   "fmt_config": {
     "preset": "river",
@@ -18,7 +18,7 @@
     "cte_indent": 6,
     "max_line_len": 100
   },
-  "last_action_log": "⚠️ Перенос изменил результат на данных: в 'cte_orders_enriched' число строк изменилось (3 ➔ 4 стр.), в 'mart_vip_report' число строк изменилось (3 ➔ 4 стр.)! (Нажмите ↩️ Undo для отката)",
+  "last_action_log": "📂 Открыт проект «01_Охота_за_VIP_клиентом».",
   "graph": {
     "queries": {
       "cte_clean_clients": "select c.client_id,\n       c.client_name,\n       c.segment,\n       c.region,\n       md5(c.email) as client_hash\n  from stg_clients as c\n where c.is_blocked = 0\n   and c.region in ('MSK', 'SPB')",

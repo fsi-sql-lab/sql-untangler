@@ -645,10 +645,6 @@ window.EditorTab = {
   },
 
   async formatSql(customCfg = null) {
-    if (window.InspectorTab && InspectorTab._clearStaleDetectiveHighlight) {
-      InspectorTab._clearStaleDetectiveHighlight();
-    }
-
     if (this.isReadOnly && !customCfg) return;
     const ta = document.getElementById("inp-batch-sql");
     const s = ta ? ta.selectionStart : 0;
@@ -660,17 +656,48 @@ window.EditorTab = {
       return;
     }
 
-    const formatFull = s === e && Boolean(customCfg);
+    const formatFull = (s === e && Boolean(customCfg)) || (ta && s === 0 && e === ta.value.length);
+    const isSelection = !formatFull;
     const targetText = ta ? (formatFull ? ta.value : ta.value.slice(s, e)) : "";
-    const res = await App.apiPost("/api/format_sql", { raw_sql: targetText, config: customCfg });
+    const res = await App.apiPost("/api/format_sql", {
+      raw_sql: targetText,
+      config: customCfg,
+      is_selection: isSelection,
+    });
     if (res.error) return App.showToast("⛔ " + res.error);
 
     App.state = res;
     if (ta && !this.isReadOnly && targetText.trim()) {
-      const formattedChunk = res.formatted_snippet ? res.formatted_snippet : targetText;
+      let formattedChunk = res.formatted_snippet ? res.formatted_snippet : targetText;
       if (formatFull) {
         this.setCodeText(formattedChunk, true, "✨ Форматирование SQL");
       } else {
+        // Сохраняем отступ при форматировании выделенного фрагмента (например тела CTE)
+        const lineStartPos = ta.value.lastIndexOf("\n", Math.max(0, s - 1)) + 1;
+        const prefixBeforeSel = ta.value.slice(lineStartPos, s);
+        if (prefixBeforeSel.length === 0) {
+          const firstNonEmpty = targetText.split("\n").find((ln) => ln.trim().length > 0) || "";
+          const leadMatch = firstNonEmpty.match(/^[ \t]*/);
+          const leadPad = (leadMatch ? leadMatch[0] : "").replace(/\t/g, "    ");
+          if (leadPad) {
+            formattedChunk = formattedChunk
+              .split("\n")
+              .map((ln) => (ln.trim() ? leadPad + ln : ln))
+              .join("\n");
+          }
+        } else {
+          const basePad =
+            prefixBeforeSel.trim().length === 0
+              ? prefixBeforeSel.replace(/\t/g, "    ")
+              : (prefixBeforeSel.match(/^[ \t]*/) || [""])[0].replace(/\t/g, "    ");
+          if (basePad) {
+            const fLines = formattedChunk.split("\n");
+            formattedChunk = [
+              fLines[0],
+              ...fLines.slice(1).map((ln) => (ln.trim() ? basePad + ln : ln)),
+            ].join("\n");
+          }
+        }
         this.setCodeText(ta.value.slice(0, s) + formattedChunk + ta.value.slice(e), true, "✨ Форматирование SQL");
         ta.focus();
         ta.setSelectionRange(s, s + formattedChunk.length);

@@ -691,8 +691,12 @@ class DuckDBSandboxMixin:
                         tbl_ref = owner
                         active_temp_cte_cache.pop(owner.lower(), None)
 
-                    rel = con.execute(f"SELECT * FROM {tbl_ref} LIMIT {MAX_PREVIEW_ROWS + 1}")
-                    cols = [d[0] for d in rel.description]
+                    rel = con.sql(f"SELECT * FROM {tbl_ref} LIMIT {MAX_PREVIEW_ROWS + 1}")
+                    cols = list(rel.columns)
+                    col_types: Dict[str, str] = {
+                        str(c_name): str(c_type)
+                        for c_name, c_type in zip(cols, getattr(rel, "types", ()))
+                    }
                     raw_rows = rel.fetchall()
                     if len(raw_rows) <= MAX_PREVIEW_ROWS:
                         total_cnt = len(raw_rows)
@@ -700,14 +704,6 @@ class DuckDBSandboxMixin:
                         total_cnt = con.execute(f"SELECT COUNT(*) FROM {tbl_ref}").fetchone()[0]
                         raw_rows = raw_rows[:MAX_PREVIEW_ROWS]
                     rows = [dict(zip(cols, r)) for r in raw_rows]
-
-                    col_types: Dict[str, str] = {}
-                    try:
-                        for d_row in con.execute(f"DESCRIBE {tbl_ref}").fetchall():
-                            if d_row and len(d_row) >= 2 and d_row[0]:
-                                col_types[str(d_row[0])] = str(d_row[1])
-                    except DUCKDB_ERRORS:
-                        col_types = {}
 
                     entry_res = {
                         "count": total_cnt,

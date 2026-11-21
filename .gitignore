@@ -14,7 +14,7 @@ seed_saved_demos.py
 saved/*
 !saved/01_Охота_за_VIP_клиентом/
 !saved/02_Корпоративный_DWH_15_узлов/
-!saved/03_Postgres_Pro_и_Граничные_Кейсы/
+!saved/03_Postgres_и_Граничные_Кейсы/
 !saved/04_Стресс_тест_105_узлов/
 saved/.active_project.json
 

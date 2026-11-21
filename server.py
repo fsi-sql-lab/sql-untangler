@@ -284,7 +284,13 @@ class UntanglerRequestHandler(BaseHTTPRequestHandler):
             elif self.path == "/api/sync_script":
                 self._send_json(ENGINE.sync_script_text(payload.get("raw_sql", "")))
             elif self.path == "/api/format_sql":
-                self._send_json(ENGINE.format_editor_sql(payload.get("raw_sql", ""), payload.get("config")))
+                self._send_json(
+                    ENGINE.format_editor_sql(
+                        payload.get("raw_sql", ""),
+                        payload.get("config"),
+                        bool(payload.get("is_selection", False)),
+                    )
+                )
             elif self.path == "/api/preview_format":
                 self._send_json(
                     ENGINE.preview_format_sql(payload.get("config"), payload.get("sample_sql"))

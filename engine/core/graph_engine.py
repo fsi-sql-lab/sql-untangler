@@ -153,7 +153,12 @@ class SQLUntanglerEngine(ASTMutatorMixin, GraphBuilderMixin, DuckDBSandboxMixin)
         self.last_action_log = f"↩️ Отменено действие: {entry['description']}"
         return self.build_graph_state()
 
-    def format_editor_sql(self, raw_sql: str, new_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def format_editor_sql(
+        self,
+        raw_sql: str,
+        new_config: Optional[Dict[str, Any]] = None,
+        is_selection: bool = False,
+    ) -> Dict[str, Any]:
         if new_config:
             self.fmt_config.update(new_config)
             for q_dict in (self.queries, self.baseline_queries):
@@ -164,7 +169,7 @@ class SQLUntanglerEngine(ASTMutatorMixin, GraphBuilderMixin, DuckDBSandboxMixin)
         formatter = CustomSqlFormatter(dialect=self.dialect, config=self.fmt_config)
         formatted_snippet = ""
         if raw_sql.strip():
-            formatted_snippet = formatter.format_script(raw_sql)
+            formatted_snippet = formatter.format_script(raw_sql, preserve_semicolon=is_selection)
             spans = split_sql_with_spans(raw_sql)
             if len(spans) <= 1:
                 try:

@@ -1750,6 +1750,80 @@ select id,
         if failed_details:
             self.fail(f"Упало {len(failed_details)} из {total} проверок:\n\n" + "\n\n".join(failed_details[:5]))
 
+    def test_12_trailing_logic_operators_where_having_join_or_and_comments(self) -> None:
+        # 1. WHERE + HAVING + JOIN ON в стиле river (right_column) + trailing с однострочными и блочными комментариями
+        raw_sql = """
+        select o.order_id,
+               o.customer_id,
+               sum(o.amount) as total_amt
+          from orders as o
+          left join customers as c
+                 on c.customer_id = o.customer_id -- связь по клиенту
+                and c.is_active = 1 /* активный клиент */
+         where o.a = 1 -- условие a
+           and (
+                 o.b = 2 -- ветка b
+              or o.c = 3 -- ветка c
+               ) -- группа OR
+           and o.d = 4 -- условие d
+         group by o.order_id, o.customer_id
+        having sum(o.amount) > 100 -- порог суммы
+           and count(*) >= 2;
+        """
+
+        river_trailing = dict(FMT_PRESETS["river"], logic_op_style="trailing")
+        fmt_river = CustomSqlFormatter(dialect="postgres", config=river_trailing)
+        out1 = fmt_river.format_script(raw_sql)
+
+        # Проверяем оператор строго ДО однострочного комментария и выравнивание в river
+        self.assertIn(" on c.customer_id = o.customer_id and -- связь по клиенту", out1)
+        self.assertIn("\n            c.is_active = 1 /* активный клиент */", out1)
+        self.assertIn(" where o.a = 1 and -- условие a", out1)
+        self.assertIn(
+            "\n       (\n         o.b = 2 or -- ветка b\n         o.c = 3 -- ветка c\n       ) and -- группа OR", out1)
+        self.assertIn("\n       o.d = 4 -- условие d", out1)
+        self.assertIn("having sum(o.amount) > 100 and -- порог суммы\n       count(*) >= 2;", out1)
+
+        assert_lossless_ast(raw_sql, out1, dialect="postgres")
+        out2 = fmt_river.format_script(out1)
+        assert_lossless_ast(raw_sql, out2, dialect="postgres")
+        self.assertEqual(out1, out2, "Режим trailing должен быть 100% идемпотентным при повторном форматировании!")
+
+        # 2. Режим left_standard (classic_ide) + trailing: отступ +4 для следующих условий
+        ide_trailing = dict(FMT_PRESETS["classic_ide"], logic_op_style="trailing")
+        fmt_ide = CustomSqlFormatter(dialect="postgres", config=ide_trailing)
+        simple_sql = "SELECT a, b FROM t WHERE a = 1 AND b = 2 AND c = 3;"
+        out_ide1 = fmt_ide.format_script(simple_sql)
+        self.assertIn("WHERE a = 1 AND\n    b = 2 AND\n    c = 3;", out_ide1)
+        assert_lossless_ast(simple_sql, out_ide1, dialect="postgres")
+        self.assertEqual(out_ide1, fmt_ide.format_script(out_ide1))
+
+        # 3. Верхнеуровневая цепочка OR в WHERE в режиме trailing с комментариями
+        or_sql = """
+        select id
+          from t
+         where a = 1 -- первый вариант
+            or b = 2 -- второй вариант
+            or c = 3;
+        """
+        out_or1 = fmt_river.format_script(or_sql)
+        self.assertIn(" where a = 1 or -- первый вариант\n       b = 2 or -- второй вариант\n       c = 3;", out_or1)
+        assert_lossless_ast(or_sql, out_or1, dialect="postgres")
+        self.assertEqual(out_or1, fmt_river.format_script(out_or1))
+
+        # 4. Частичное форматирование внутреннего блока CTE без ';' не должно дописывать ';'
+        cte_inner = """
+                    select deal_id, customer_id, amount
+                      from deals
+                     where status = 'won' and -- qq
+                           closed_at >= cast('2026-10-01' as date) and
+                           closed_at < cast('2026-11-01' as date)
+                """
+        out_partial = fmt_river.format_script(cte_inner, preserve_semicolon=True)
+        self.assertFalse(out_partial.rstrip().endswith(";"),
+                         "При preserve_semicolon=True в конце фрагмента без ';' не должно появляться ';'")
+        assert_lossless_ast(cte_inner, out_partial, dialect="postgres")
+
 if __name__ == "__main__":
     t0 = time.perf_counter()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestSqlFormatterLosslessPostgres)

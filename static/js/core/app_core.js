@@ -352,6 +352,7 @@ window.App = {
       join_on_align: "under_join",
       case_style: "staircase",
       group_order_align: "under_cols",
+      logic_op_style: "leading",
       cte_indent: 6,
       max_line_len: 100,
     },
@@ -366,6 +367,7 @@ window.App = {
       join_on_align: "indent_4",
       case_style: "flat",
       group_order_align: "indent_4",
+      logic_op_style: "leading",
       cte_indent: 4,
       max_line_len: 100,
     },
@@ -380,6 +382,7 @@ window.App = {
       join_on_align: "indent_4",
       case_style: "flat",
       group_order_align: "indent_4",
+      logic_op_style: "leading",
       cte_indent: 4,
       max_line_len: 100,
     },
@@ -394,6 +397,7 @@ window.App = {
       join_on_align: "inline",
       case_style: "flat",
       group_order_align: "under_cols",
+      logic_op_style: "leading",
       cte_indent: 2,
       max_line_len: 180,
     },
@@ -414,6 +418,7 @@ window.App = {
     setVal("fmt-join-on-align", c.join_on_align || "under_join");
     setVal("fmt-case-style", c.case_style || "staircase");
     setVal("fmt-group-order-align", c.group_order_align || "under_cols");
+    setVal("fmt-logic-op-style", c.logic_op_style || "leading");
     setVal("fmt-cte-indent", c.cte_indent || 6);
     setVal("fmt-max-len", c.max_line_len || 100);
     this._highlightActivePresetBtn(c.preset || "custom");
@@ -434,6 +439,7 @@ window.App = {
       join_on_align: getVal("fmt-join-on-align", "under_join"),
       case_style: getVal("fmt-case-style", "staircase"),
       group_order_align: getVal("fmt-group-order-align", "under_cols"),
+      logic_op_style: getVal("fmt-logic-op-style", "leading"),
       cte_indent: parseInt(getVal("fmt-cte-indent", "6"), 10) || 6,
       max_line_len: Math.max(80, Math.min(200, parseInt(getVal("fmt-max-len", "100"), 10) || 100)),
     };
@@ -445,7 +451,7 @@ window.App = {
     const keys = [
       "align_mode", "keyword_case", "identifier_case", "comma_style",
       "select_wrap_mode", "select_first_col_newline", "join_on_align",
-      "case_style", "group_order_align", "cte_indent", "max_line_len",
+      "case_style", "group_order_align", "logic_op_style", "cte_indent", "max_line_len",
     ];
     for (const [pName, pObj] of Object.entries(this.FMT_PRESETS)) {
       if (keys.every((k) => pObj[k] === cfg[k])) {
