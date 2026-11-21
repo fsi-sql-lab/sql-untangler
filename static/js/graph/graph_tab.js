@@ -31,6 +31,18 @@ window.GraphTab = {
     if (opts.resetManualPositions) {
       this.manualPositions = {};
     }
+
+    if (window.GraphDetective && GraphDetective.detectiveResult) {
+      GraphDetective.detectiveResult = null;
+      const detBanner = document.getElementById("graph-det-verdict-banner");
+      const detClearBtn = document.getElementById("graph-det-clear-btn");
+      if (detBanner) {
+        detBanner.style.display = "none";
+        detBanner.innerHTML = "";
+      }
+      if (detClearBtn) detClearBtn.style.display = "none";
+    }
+
     App.state = res;
     if (opts.selectedNodeId && res.nodes[opts.selectedNodeId]) {
       App.selectedNodeId = opts.selectedNodeId;

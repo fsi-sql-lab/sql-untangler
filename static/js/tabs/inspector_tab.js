@@ -18,6 +18,18 @@ window.InspectorTab = {
     this.render();
   },
 
+  _clearStaleDetectiveHighlight() {
+    if (!window.GraphDetective || !GraphDetective.detectiveResult) return;
+    GraphDetective.detectiveResult = null;
+    const banner = document.getElementById("graph-det-verdict-banner");
+    const clearBtn = document.getElementById("graph-det-clear-btn");
+    if (banner) {
+      banner.style.display = "none";
+      banner.innerHTML = "";
+    }
+    if (clearBtn) clearBtn.style.display = "none";
+  },
+
   focusSelectedNodeOnGraph() {
     const nid = App.selectedNodeId;
     if (!nid || !App.state || !App.state.nodes || !App.state.nodes[nid]) return;
@@ -413,6 +425,8 @@ window.InspectorTab = {
       }
       return;
     }
+
+    this._clearStaleDetectiveHighlight();
     GraphTab.manualPositions = {};
     App.state = res;
     App.showToast(res.last_log);
@@ -509,7 +523,11 @@ window.InspectorTab = {
     const inp = document.getElementById(`proj-inp-${projIdx}`);
     const res = await App.apiPost("/api/update_projection", { node_id: nodeId, proj_idx: projIdx, expr_sql: inp.value });
     if (res.error) return this.showProjError(res.error);
+
+    this._clearStaleDetectiveHighlight();
+    GraphTab.manualPositions = {};
     App.state = res;
+    App.showToast(res.last_log);
     App.renderAll();
   },
 
@@ -523,7 +541,11 @@ window.InspectorTab = {
     }
     const res = await App.apiPost("/api/delete_projection", { node_id: nodeId, proj_idx: projIdx });
     if (res.error) return this.showProjError(res.error);
+
+    this._clearStaleDetectiveHighlight();
+    GraphTab.manualPositions = {};
     App.state = res;
+    App.showToast(res.last_log);
     App.renderAll();
   },
 
@@ -532,6 +554,9 @@ window.InspectorTab = {
     if (!inp || !inp.value.trim()) return this.showProjError("Введите имя поля или формулу!");
     const res = await App.apiPost("/api/add_projection", { node_id: nodeId, expr_sql: inp.value });
     if (res.error) return this.showProjError(res.error);
+
+    this._clearStaleDetectiveHighlight();
+    GraphTab.manualPositions = {};
     App.state = res;
     App.showToast(res.last_log);
     App.renderAll();

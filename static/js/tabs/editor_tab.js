@@ -294,6 +294,10 @@ window.EditorTab = {
   },
 
   onInput() {
+    if (window.InspectorTab && InspectorTab._clearStaleDetectiveHighlight) {
+      InspectorTab._clearStaleDetectiveHighlight();
+    }
+
     if (this.isReadOnly) return;
     const ta = document.getElementById("inp-batch-sql");
     const prevVal = this._lastVal !== undefined ? this._lastVal : "";
@@ -629,6 +633,10 @@ window.EditorTab = {
   },
 
   async formatSql(customCfg = null) {
+    if (window.InspectorTab && InspectorTab._clearStaleDetectiveHighlight) {
+      InspectorTab._clearStaleDetectiveHighlight();
+    }
+
     if (this.isReadOnly && !customCfg) return;
     const ta = document.getElementById("inp-batch-sql");
     const s = ta ? ta.selectionStart : 0;
