@@ -25,6 +25,9 @@ from engine.mock.mock_schema_inspector import (
 )
 
 
+MAX_INSERTS_PER_TABLE = 100
+
+
 def preview_reverse_dependencies(
     engine: Any,
     target_table: str,
@@ -69,6 +72,7 @@ def generate_random_rows_for_columns(
     start_offset: int = 0,
     filter_hints: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
+    count = max(0, min(int(count), MAX_INSERTS_PER_TABLE))
     rows: List[Dict[str, Any]] = []
     base_dt = date(2026, 10, 1)
     hints = filter_hints or {}
@@ -176,6 +180,10 @@ def build_sql_for_table_data(
         blocks.append(f"create table {t_clean} (\n" + ",\n".join(col_defs) + "\n);")
 
     if rows and columns:
+        truncated_note = ""
+        if len(rows) > MAX_INSERTS_PER_TABLE:
+            rows = rows[:MAX_INSERTS_PER_TABLE]
+            truncated_note = f"-- ⚠️ Ограничено до {MAX_INSERTS_PER_TABLE} строк (лимит INSERT на таблицу)\n"
         col_names_csv = ", ".join(c["name"].strip().lower() for c in columns)
         tuples_sql: List[str] = []
         for r in rows:
@@ -221,10 +229,10 @@ def build_sql_for_table_data(
             tuples_sql.append(f"({', '.join(vals)})")
 
         if len(tuples_sql) == 1:
-            blocks.append(f"insert into {t_clean} ({col_names_csv})\nvalues {tuples_sql[0]};")
+            blocks.append(f"{truncated_note}insert into {t_clean} ({col_names_csv})\nvalues {tuples_sql[0]};")
         else:
             joined = ",\n    ".join(tuples_sql)
-            blocks.append(f"insert into {t_clean} ({col_names_csv})\nvalues\n    {joined};")
+            blocks.append(f"{truncated_note}insert into {t_clean} ({col_names_csv})\nvalues\n    {joined};")
 
     return "\n\n".join(blocks)
 

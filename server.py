@@ -38,6 +38,7 @@ from engine.mock.mock_data_generator import (
 )
 from engine.core.project_manager import ProjectManager
 from engine import APP_VERSION
+from engine.core.dialect_adapter import SandboxUnsupportedError
 
 try:
     import duckdb
@@ -108,6 +109,7 @@ ERROR_LOGGER = _setup_error_logger()
 _EXPECTED_USER_VALUE_ERROR_MARKERS = (
     "Синтаксическая ошибка SQL",
     "Ошибка валидации SQL",
+    "Ошибка форматирования SQL",
     "В SELECT должна оставаться",
     "Недопустимая зона сброса",
     "В этом узле нет нескольких веток UNION",
@@ -120,14 +122,24 @@ _EXPECTED_USER_VALUE_ERROR_MARKERS = (
     "Некорректный синтаксис условия",
     "Вместо условия сравнения введено только имя поля",
     "Неизвестный режим диагностики",
+    "не поддерживается в диалекте",
+    "поддерживается только в диалекте",
+    "Синтаксис DBLink",
+    "не найден на графе",
+    "Укажите имя колонки для трассировки",
+    "не является вычисляемой таблицей",
+    "Журнал изменений графа пуст",
+    "Шаг не найден в истории",
+    "Нельзя перенести в HAVING",
 )
 
 
 def _is_expected_user_sql_error(exc: BaseException) -> bool:
     """
-    Отделяет штатные ошибки пользовательского ввода SQL от наших внутренних багов Python-кода.
+    Отделяет штатные ошибки пользовательского ввода SQL и неподдерживаемые диалектные
+    конструкции от внутренних багов Python-кода (KeyError, AttributeError, TypeError и др.).
     """
-    if isinstance(exc, sqlglot.errors.SqlglotError):
+    if isinstance(exc, (sqlglot.errors.SqlglotError, SandboxUnsupportedError, json.JSONDecodeError)):
         return True
     if _DUCKDB_ERR_CLS and isinstance(exc, _DUCKDB_ERR_CLS):
         return True

@@ -310,6 +310,172 @@ def _find_projection_expr_str(branches: List[exp.Select], col_name: str, dialect
     return ""
 
 
+def _extract_inline_subquery_map(sel: exp.Select) -> Dict[str, Tuple[List[exp.Select], bool]]:
+    """
+    Собирает inline-подзапросы FROM (SELECT ...) AS sub, JOIN (SELECT ...) AS sub
+    и CROSS/LEFT JOIN LATERAL (SELECT ...) AS lat внутри текущего SELECT.
+    Возвращает {alias_low: (select_branches, is_lateral)}.
+    """
+    inline_map: Dict[str, Tuple[List[exp.Select], bool]] = {}
+
+    def _register(node: Optional[exp.Expression], fallback_alias: str = "", is_lat: bool = False) -> None:
+        if node is None:
+            return
+        if isinstance(node, exp.Lateral):
+            inner_target = node.this
+            al = (
+                node.alias
+                or (inner_target.alias if isinstance(inner_target, exp.Subquery) else "")
+                or fallback_alias
+            ).lower()
+            inner_q = inner_target.this if isinstance(inner_target, exp.Subquery) else inner_target
+            if isinstance(inner_q, (exp.Select, exp.Union)):
+                branches = _extract_select_branches(inner_q)
+                if branches and al:
+                    inline_map[al] = (branches, True)
+            return
+
+        if isinstance(node, exp.Subquery) and isinstance(node.this, (exp.Select, exp.Union)):
+            al = (node.alias or fallback_alias).lower()
+            branches = _extract_select_branches(node.this)
+            if branches and al:
+                inline_map[al] = (branches, is_lat)
+
+    fc = sel.args.get("from_") or sel.args.get("from")
+    if fc and fc.this is not None:
+        _register(fc.this, fallback_alias="sub_from", is_lat=False)
+
+    for idx, jn in enumerate(sel.args.get("joins") or []):
+        is_lat_j = isinstance(jn.this, exp.Lateral) or bool(jn.args.get("method"))
+        _register(jn.this, fallback_alias=(jn.alias or f"sub_{idx + 1}"), is_lat=is_lat_j)
+
+    for idx, lat_node in enumerate(sel.args.get("laterals") or []):
+        _register(lat_node, fallback_alias=f"lat_{idx + 1}", is_lat=True)
+
+    return inline_map
+
+
+def _find_matching_projection_in_branch(
+    sel: exp.Select, col_name: str, first_branch: Optional[exp.Select] = None
+) -> Tuple[Optional[exp.Expression], bool]:
+    """
+    Ищет проекцию с именем/алиасом col_name в SELECT.
+    Возвращает (выражение_проекции, has_star_passthrough).
+    """
+    has_star = False
+    for p in sel.expressions:
+        if isinstance(p, exp.Star) or (isinstance(p, exp.Column) and isinstance(p.this, exp.Star)):
+            has_star = True
+            continue
+        if p.alias_or_name.lower() == col_name:
+            return (p.this if isinstance(p, exp.Alias) else p), False
+
+    if first_branch is not None and sel is not first_branch:
+        for idx, p0 in enumerate(first_branch.expressions):
+            if p0.alias_or_name.lower() == col_name and idx < len(sel.expressions):
+                p = sel.expressions[idx]
+                return (p.this if isinstance(p, exp.Alias) else p), False
+
+    return None, has_star
+
+
+def _resolve_expr_to_table_cols(
+    expr: exp.Expression,
+    sel: exp.Select,
+    outer_alias_map: Optional[Dict[str, Dict[str, Any]]] = None,
+    outer_inline_map: Optional[Dict[str, Tuple[List[exp.Select], bool]]] = None,
+    depth: int = 0,
+) -> List[Tuple[Optional[str], str]]:
+    """
+    Рекурсивно раскручивает выражение SELECT в пары (имя_таблицы_или_None, имя_колонки),
+    проходя насквозь через inline-подзапросы FROM/JOIN, скалярные подзапросы и LATERAL.
+    """
+    if depth > 6:
+        return []
+
+    local_alias_map = extract_alias_map(sel)
+    local_inline_map = _extract_inline_subquery_map(sel)
+    merged_outer_aliases = dict(outer_alias_map or {})
+    merged_outer_aliases.update(local_alias_map)
+    merged_outer_inlines = dict(outer_inline_map or {})
+    merged_outer_inlines.update(local_inline_map)
+
+    found: List[Tuple[Optional[str], str]] = []
+
+    def _add_pair(tbl_name: Optional[str], col_n: str) -> None:
+        item = (tbl_name, col_n)
+        if item not in found:
+            found.append(item)
+
+    def _resolve_from_inline(
+        sub_branches: List[exp.Select], col_n: str
+    ) -> None:
+        first_b = sub_branches[0] if sub_branches else None
+        for sub_sel in sub_branches:
+            inner_expr, has_star = _find_matching_projection_in_branch(sub_sel, col_n, first_b)
+            if inner_expr is not None:
+                for pair in _resolve_expr_to_table_cols(
+                    inner_expr, sub_sel, merged_outer_aliases, merged_outer_inlines, depth + 1
+                ):
+                    _add_pair(*pair)
+            elif has_star:
+                for pair in _resolve_expr_to_table_cols(
+                    exp.column(col_n), sub_sel, merged_outer_aliases, merged_outer_inlines, depth + 1
+                ):
+                    _add_pair(*pair)
+
+    for node in expr.walk(
+        bfs=False,
+        prune=lambda n: n is not expr and isinstance(n, (exp.Select, exp.Subquery)),
+    ):
+        if node is not expr and isinstance(node, (exp.Select, exp.Subquery)):
+            sub_q = node.this if isinstance(node, exp.Subquery) else node
+            if isinstance(sub_q, (exp.Select, exp.Union)):
+                for sub_sel in _extract_select_branches(sub_q):
+                    for sub_p in sub_sel.expressions:
+                        sub_inner = sub_p.this if isinstance(sub_p, exp.Alias) else sub_p
+                        for pair in _resolve_expr_to_table_cols(
+                            sub_inner, sub_sel, merged_outer_aliases, merged_outer_inlines, depth + 1
+                        ):
+                            _add_pair(*pair)
+            continue
+
+        if not isinstance(node, exp.Column) or not node.name:
+            continue
+
+        ref_c = node.name.lower()
+        ref_al = (node.table or "").lower()
+
+        if ref_al and ref_al in local_alias_map:
+            _add_pair(local_alias_map[ref_al]["table"], ref_c)
+        elif ref_al and ref_al in local_inline_map:
+            _resolve_from_inline(local_inline_map[ref_al][0], ref_c)
+        elif ref_al and outer_alias_map and ref_al in outer_alias_map:
+            _add_pair(outer_alias_map[ref_al]["table"], ref_c)
+        elif ref_al and outer_inline_map and ref_al in outer_inline_map:
+            _resolve_from_inline(outer_inline_map[ref_al][0], ref_c)
+        elif not ref_al:
+            matched_inline = False
+            for sub_branches, _ in local_inline_map.values():
+                first_b = sub_branches[0] if sub_branches else None
+                for sub_sel in sub_branches:
+                    inner_expr, has_star = _find_matching_projection_in_branch(sub_sel, ref_c, first_b)
+                    if inner_expr is not None or (has_star and len(local_alias_map) == 0):
+                        matched_inline = True
+                        _resolve_from_inline(sub_branches, ref_c)
+                        break
+            if not matched_inline:
+                if len(local_alias_map) == 1 and not local_inline_map:
+                    only_tbl = next(iter(local_alias_map.values()))["table"]
+                    _add_pair(only_tbl, ref_c)
+                else:
+                    _add_pair(None, ref_c)
+        else:
+            _add_pair(None, ref_c)
+
+    return found
+
+
 def _resolve_upstream_sources_for_col(
     curr_nid: str,
     curr_col: str,
@@ -330,28 +496,18 @@ def _resolve_upstream_sources_for_col(
             return short_name
         return None
 
+    first_b = branches[0] if branches else None
     for sel in branches:
-        alias_map = extract_alias_map(sel)
-        target_proj = None
-        for idx, p in enumerate(sel.expressions):
-            if p.alias_or_name.lower() == curr_col:
-                target_proj = p
-                break
-        if target_proj is None and branches and sel is not branches[0]:
-            for idx, p0 in enumerate(branches[0].expressions):
-                if p0.alias_or_name.lower() == curr_col and idx < len(sel.expressions):
-                    target_proj = sel.expressions[idx]
-                    break
-        if target_proj is None:
-            continue
+        inner, has_star = _find_matching_projection_in_branch(sel, curr_col, first_b)
+        if inner is None:
+            if not has_star:
+                continue
+            inner = exp.column(curr_col)
 
-        inner = target_proj.this if isinstance(target_proj, exp.Alias) else target_proj
-        for col_ref in inner.find_all(exp.Column):
-            ref_c = col_ref.name.lower()
-            ref_al = (col_ref.table or "").lower()
-
-            if ref_al and ref_al in alias_map:
-                src_nid = _resolve_nid_by_short(alias_map[ref_al]["table"])
+        resolved_pairs = _resolve_expr_to_table_cols(inner, sel)
+        for tbl_name, ref_c in resolved_pairs:
+            if tbl_name:
+                src_nid = _resolve_nid_by_short(tbl_name)
                 if src_nid and (src_nid, ref_c) not in results:
                     results.append((src_nid, ref_c))
             else:
@@ -373,56 +529,131 @@ def _find_downstream_usage_in_node(
     dst_branches: List[exp.Select],
     known_cols: Dict[str, Set[str]],
     dialect: str,
+    outer_valid_aliases: Optional[Set[str]] = None,
+    depth: int = 0,
 ) -> Tuple[List[str], List[str], List[str]]:
     derived_cols: List[str] = []
     used_clauses: List[str] = []
     matched_exprs: List[str] = []
+    if depth > 6:
+        return derived_cols, used_clauses, matched_exprs
+
+    def _add_clause(cl: str) -> None:
+        if cl not in used_clauses:
+            used_clauses.append(cl)
+
+    def _add_derived(out_al: str, expr_s: str) -> None:
+        if out_al and out_al not in derived_cols:
+            derived_cols.append(out_al)
+            matched_exprs.append(expr_s)
 
     for sel in dst_branches:
         alias_map = extract_alias_map(sel)
-        valid_aliases = {
+        inline_map = _extract_inline_subquery_map(sel)
+        valid_aliases: Set[str] = {
             al for al, m in alias_map.items() if m["table"] == src_short_table
-        } | {src_short_table, src_short_table.split(".")[-1]}
-        single_source = len(alias_map) <= 1
+        }
+        if any(m["table"] == src_short_table for m in alias_map.values()):
+            valid_aliases |= {src_short_table, src_short_table.split(".")[-1]}
+        if outer_valid_aliases:
+            valid_aliases |= set(outer_valid_aliases)
 
-        def _expr_uses_col(e: Optional[exp.Expression]) -> bool:
+        has_direct_source = any(m["table"] == src_short_table for m in alias_map.values())
+        single_direct_source = has_direct_source and len(alias_map) == 1 and not inline_map
+
+        # Подзапросы / LATERAL внутри FROM и JOIN: собираем, какие их выходные колонки зависят от (src_short_table, src_col)
+        inline_derived_by_alias: Dict[str, Set[str]] = {}
+        for sub_al, (sub_branches, is_lat) in inline_map.items():
+            sub_derived, sub_clauses, _ = _find_downstream_usage_in_node(
+                src_short_table,
+                src_col,
+                sub_branches,
+                known_cols,
+                dialect,
+                outer_valid_aliases=valid_aliases if is_lat else None,
+                depth=depth + 1,
+            )
+            if sub_derived or sub_clauses:
+                _add_clause("LATERAL" if is_lat else "SUBQUERY")
+            if sub_derived:
+                inline_derived_by_alias[sub_al] = set(sub_derived)
+
+        def _expr_uses_target(e: Optional[exp.Expression]) -> bool:
             if e is None:
                 return False
-            for c in e.find_all(exp.Column):
-                if c.name.lower() != src_col:
+            for node in e.walk(
+                bfs=False,
+                prune=lambda n: n is not e and isinstance(n, (exp.Select, exp.Subquery)),
+            ):
+                if node is not e and isinstance(node, (exp.Select, exp.Subquery)):
+                    sub_q = node.this if isinstance(node, exp.Subquery) else node
+                    if isinstance(sub_q, (exp.Select, exp.Union)):
+                        s_der, s_cls, _ = _find_downstream_usage_in_node(
+                            src_short_table,
+                            src_col,
+                            _extract_select_branches(sub_q),
+                            known_cols,
+                            dialect,
+                            outer_valid_aliases=valid_aliases,
+                            depth=depth + 1,
+                        )
+                        if s_der or s_cls:
+                            return True
                     continue
-                c_al = (c.table or "").lower()
-                if c_al in valid_aliases or (not c_al and single_source):
+
+                if not isinstance(node, exp.Column) or not node.name:
+                    continue
+                c_low = node.name.lower()
+                c_al = (node.table or "").lower()
+
+                if c_low == src_col and (c_al in valid_aliases or (not c_al and single_direct_source)):
+                    return True
+                if c_al and c_al in inline_derived_by_alias and c_low in inline_derived_by_alias[c_al]:
+                    return True
+                if not c_al and any(c_low in cols_set for cols_set in inline_derived_by_alias.values()):
                     return True
             return False
 
         for p in sel.expressions:
-            if _expr_uses_col(p):
+            if isinstance(p, exp.Star):
+                if has_direct_source:
+                    _add_derived(src_col, p.sql(dialect))
+                    _add_clause("SELECT")
+                for cols_set in inline_derived_by_alias.values():
+                    for dc in sorted(cols_set):
+                        _add_derived(dc, p.sql(dialect))
+                        _add_clause("SELECT")
+                continue
+            if isinstance(p, exp.Column) and isinstance(p.this, exp.Star):
+                star_al = (p.table or "").lower()
+                if star_al in valid_aliases:
+                    _add_derived(src_col, p.sql(dialect))
+                    _add_clause("SELECT")
+                if star_al in inline_derived_by_alias:
+                    for dc in sorted(inline_derived_by_alias[star_al]):
+                        _add_derived(dc, p.sql(dialect))
+                        _add_clause("SELECT")
+                continue
+
+            if _expr_uses_target(p):
                 out_al = p.alias_or_name.lower()
-                if out_al not in derived_cols:
-                    derived_cols.append(out_al)
-                    matched_exprs.append(p.sql(dialect))
-                if "SELECT" not in used_clauses:
-                    used_clauses.append("SELECT")
+                _add_derived(out_al, p.sql(dialect))
+                _add_clause("SELECT")
 
         for j in sel.args.get("joins") or []:
-            if _expr_uses_col(j.args.get("on")):
-                if "JOIN ON" not in used_clauses:
-                    used_clauses.append("JOIN ON")
+            if _expr_uses_target(j.args.get("on")):
+                _add_clause("JOIN ON")
 
         wc = sel.args.get("where")
-        if wc and _expr_uses_col(wc.this):
-            if "WHERE" not in used_clauses:
-                used_clauses.append("WHERE")
+        if wc and _expr_uses_target(wc.this):
+            _add_clause("WHERE")
 
         gc = sel.args.get("group")
-        if gc and any(_expr_uses_col(g) for g in gc.expressions):
-            if "GROUP BY" not in used_clauses:
-                used_clauses.append("GROUP BY")
+        if gc and any(_expr_uses_target(g) for g in gc.expressions):
+            _add_clause("GROUP BY")
 
         hc = sel.args.get("having")
-        if hc and _expr_uses_col(hc.this):
-            if "HAVING" not in used_clauses:
-                used_clauses.append("HAVING")
+        if hc and _expr_uses_target(hc.this):
+            _add_clause("HAVING")
 
     return derived_cols, used_clauses, matched_exprs

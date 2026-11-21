@@ -15,6 +15,9 @@ import sqlglot
 from sqlglot import exp
 
 
+MAX_INSERTS_PER_TABLE = 100
+
+
 def get_full_table_name(tbl_expr: exp.Expression) -> str:
     if isinstance(tbl_expr, exp.Schema):
         tbl_expr = tbl_expr.this
@@ -260,6 +263,8 @@ def parse_script_to_workspace(raw_sql: str, dialect: str = "postgres") -> Dict[s
     staging_inserts: Dict[str, List[str]] = {}
     queries: Dict[str, str] = {}
     create_counts: Dict[str, int] = {}
+    insert_counts: Dict[str, int] = {}
+    insert_limit_exceeded: Dict[str, int] = {}
 
     bare_query_seq = 0
 
@@ -335,21 +340,43 @@ def parse_script_to_workspace(raw_sql: str, dialect: str = "postgres") -> Dict[s
 
         elif isinstance(ast, exp.Insert):
             t_name = get_full_table_name(ast.this)
-            staging_inserts.setdefault(t_name, []).append(clean_sql)
             val_node = ast.expression
             rows_cnt = len(val_node.expressions) if isinstance(val_node, exp.Values) else 1
-            outline.append({
-                "idx": idx,
-                "kind": "insert",
-                "title": f"Вставка в: {t_name}",
-                "badge": f"+{rows_cnt} стр.",
-                "subtitle": f"Вставка данных (строк: {rows_cnt}, стр. {line_start}–{line_end})",
-                "table_name": t_name,
-                "start_char": s_char,
-                "end_char": e_char,
-                "line_start": line_start,
-                "line_end": line_end,
-            })
+            prev_cnt = insert_counts.get(t_name, 0)
+            insert_counts[t_name] = prev_cnt + 1
+
+            if prev_cnt < MAX_INSERTS_PER_TABLE:
+                staging_inserts.setdefault(t_name, []).append(clean_sql)
+                outline.append({
+                    "idx": idx,
+                    "kind": "insert",
+                    "title": f"Вставка в: {t_name}",
+                    "badge": f"+{rows_cnt} стр.",
+                    "subtitle": f"Вставка данных (строк: {rows_cnt}, стр. {line_start}–{line_end})",
+                    "table_name": t_name,
+                    "start_char": s_char,
+                    "end_char": e_char,
+                    "line_start": line_start,
+                    "line_end": line_end,
+                })
+            else:
+                insert_limit_exceeded[t_name] = insert_limit_exceeded.get(t_name, 0) + 1
+                outline.append({
+                    "idx": idx,
+                    "kind": "insert",
+                    "title": f"Вставка в: {t_name} (пропущено)",
+                    "badge": f"⚠️ Лимит {MAX_INSERTS_PER_TABLE}",
+                    "subtitle": (
+                        f"⚠️ Превышен лимит {MAX_INSERTS_PER_TABLE} INSERT на таблицу '{t_name}' "
+                        f"— оператор #{prev_cnt + 1} пропущен в песочнице (стр. {line_start}–{line_end})"
+                    ),
+                    "table_name": t_name,
+                    "limit_skipped": True,
+                    "start_char": s_char,
+                    "end_char": e_char,
+                    "line_start": line_start,
+                    "line_end": line_end,
+                })
 
         elif isinstance(ast, exp.Drop):
             dropped_t = get_full_table_name(ast.this) if ast.this else ""
@@ -451,4 +478,5 @@ def parse_script_to_workspace(raw_sql: str, dialect: str = "postgres") -> Dict[s
         "staging_ddl": staging_ddl,
         "staging_inserts": staging_inserts,
         "queries": queries,
+        "insert_limit_exceeded": insert_limit_exceeded,
     }

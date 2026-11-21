@@ -443,10 +443,18 @@ class GraphBuilderMixin:
         fc_target = fc.this.this if (fc and isinstance(fc.this, exp.Final)) else (fc.this if fc else None)
         if isinstance(fc_target, exp.Table):
             full_t = get_full_table_name(fc_target)
-            from_info = {"table": full_t, "alias": (fc_target.alias or fc_target.name).lower()}
+            from_info = {
+                "table": full_t,
+                "alias": (fc_target.alias or fc_target.name).lower(),
+                "source_tables": [full_t],
+            }
         elif isinstance(fc_target, exp.Subquery):
             sq_al = (fc_target.alias or "sub").lower()
-            from_info = {"table": "(SELECT ...)", "alias": sq_al}
+            from_info = {
+                "table": "(SELECT ...)",
+                "alias": sq_al,
+                "source_tables": self._get_direct_sources(fc_target),
+            }
             if isinstance(fc_target.this, (exp.Select, exp.Union)):
                 can_unroll_sq = True
 
@@ -456,17 +464,22 @@ class GraphBuilderMixin:
             is_lat = isinstance(j_target, exp.Lateral) or bool(j.args.get("method"))
             if is_lat:
                 t_name = "(LATERAL SELECT ...)"
-                t_al = (j_target.alias or j.alias or f"lat_{idx + 1}").lower()
+                t_al = (j_target.alias or (j_target.this.alias if isinstance(getattr(j_target, "this", None),
+                                                                             exp.Subquery) else "") or j.alias or f"lat_{idx + 1}").lower()
+                j_src_tables = self._get_direct_sources(j_target)
             elif isinstance(j_target, exp.Subquery) and isinstance(j_target.this, (exp.Select, exp.Union)):
                 can_unroll_sq = True
                 t_name = "(SELECT ...)"
                 t_al = (j_target.alias or f"sub_{idx + 1}").lower()
+                j_src_tables = self._get_direct_sources(j_target)
             elif isinstance(j_target, exp.Table):
                 t_name = get_full_table_name(j_target)
                 t_al = (j_target.alias or j_target.name).lower()
+                j_src_tables = [t_name]
             else:
                 t_name = j.this.sql(self.dialect)
                 t_al = (j.this.alias or "lat").lower()
+                j_src_tables = self._get_direct_sources(j.this)
 
             side, kind = (j.side or "").upper(), (j.kind or "").upper()
             has_on_or_using = bool(j.args.get("on") or j.args.get("using"))
@@ -504,7 +517,8 @@ class GraphBuilderMixin:
 
             joins_list.append({
                 "join_idx": idx, "join_type": j_type, "is_left": "LEFT" in j_type,
-                "is_lateral": is_lat, "table": t_name, "alias": t_al, "on_preds": on_preds,
+                "is_lateral": is_lat, "table": t_name, "alias": t_al,
+                "source_tables": j_src_tables, "on_preds": on_preds,
             })
 
         wc = sel.args.get("where") if sel else None

@@ -413,5 +413,84 @@ class TestJsAndApiContracts(unittest.TestCase):
                         "Транспиляция ClickHouse FINAL в Postgres должна выдавать warnings!")
         self.assertIn("ClickHouse FINAL", tr_ch["final_sql"])
 
+    def test_11_insert_limit_100_and_error_log_filter(self) -> None:
+        import server
+        import sqlglot
+        from engine.core.dialect_adapter import SandboxUnsupportedError
+        from engine.core.script_parser import MAX_INSERTS_PER_TABLE, parse_script_to_workspace
+        from engine.mock.mock_data_generator import build_sql_for_table_data, generate_random_rows_for_columns
+
+        # 1. Лимит 100 INSERT на таблицу при парсинге скрипта
+        stmts = ["CREATE TABLE big_stg (id INT);"] + [f"INSERT INTO big_stg VALUES ({i});" for i in range(1, 116)]
+        parsed = parse_script_to_workspace("\n".join(stmts), dialect="postgres")
+        self.assertEqual(len(parsed["staging_inserts"]["big_stg"]), MAX_INSERTS_PER_TABLE)
+        self.assertEqual(parsed["insert_limit_exceeded"].get("big_stg"), 15)
+
+        # 2. Лимит 100 строк в генераторе моков
+        rows = generate_random_rows_for_columns([{"name": "id", "type": "INT"}], count=150)
+        self.assertEqual(len(rows), 100)
+        many_rows = [{"id": i} for i in range(120)]
+        mock_sql = build_sql_for_table_data("big_stg", [{"name": "id", "type": "INT"}], many_rows, include_create=False)
+        self.assertIn("Ограничено до 100 строк", mock_sql)
+
+        # 3. Фильтр untangler_errors.log: пользовательские ошибки SQL не логируются, внутренние баги — логируются
+        self.assertTrue(server._is_expected_user_sql_error(sqlglot.errors.ParseError("bad syntax")))
+        self.assertTrue(server._is_expected_user_sql_error(SandboxUnsupportedError("CONNECT BY")))
+        self.assertTrue(server._is_expected_user_sql_error(ValueError("Ошибка валидации SQL в узле 'x'")))
+        self.assertTrue(server._is_expected_user_sql_error(ValueError("Нельзя перенести в HAVING: колонка a")))
+        self.assertFalse(server._is_expected_user_sql_error(KeyError("missing_internal_key")))
+        self.assertFalse(server._is_expected_user_sql_error(AttributeError("'NoneType' object has no attribute 'x'")))
+        self.assertFalse(server._is_expected_user_sql_error(TypeError("unsupported operand type")))
+        self.assertFalse(
+            server._is_expected_user_sql_error(ValueError("invalid literal for int() with base 10: 'abc'")))
+
+    def test_12_subquery_and_lateral_cll_and_source_tables(self) -> None:
+        from engine.analysis.column_lineage import trace_column_lineage
+        from engine.core.graph_engine import SQLUntanglerEngine
+
+        sql_sq_lat = """
+        CREATE TABLE raw_a (id INT, val INT);
+        CREATE TABLE discounts (min_amount INT, discount_pct INT);
+        CREATE TABLE mart_sq_lat AS
+        SELECT
+            sub1.id,
+            sub2.double_val,
+            r.rank_discount
+        FROM (SELECT id, val FROM raw_a WHERE val > 5) AS sub1
+        LEFT JOIN (SELECT id, val * 2 AS double_val FROM raw_a) AS sub2
+            ON sub1.id = sub2.id
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(MAX(t.discount_pct), 0) AS rank_discount
+            FROM discounts AS t
+            WHERE t.min_amount <= sub2.double_val
+        ) AS r;
+        """
+        eng = SQLUntanglerEngine(dialect="postgres")
+        st = eng.sync_script_text(sql_sq_lat)
+        m_node = st["nodes"]["mart_sq_lat"]
+
+        # 1. Метаданные source_tables для подсветки ореолов подзапросов и LATERAL
+        self.assertEqual(m_node["from_source"]["source_tables"], ["raw_a"])
+        self.assertEqual(m_node["joins"][0]["source_tables"], ["raw_a"])
+        self.assertEqual(m_node["joins"][1]["source_tables"], ["discounts"])
+
+        # 2. Upstream CLL через подзапрос и LATERAL
+        cll_up_sq = trace_column_lineage(eng, "mart_sq_lat", "double_val")
+        self.assertIn("raw_a", cll_up_sq["node_badges"])
+        self.assertIn("val", cll_up_sq["node_badges"]["raw_a"]["columns"])
+
+        cll_up_lat = trace_column_lineage(eng, "mart_sq_lat", "rank_discount")
+        self.assertIn("discounts", cll_up_lat["node_badges"])
+        self.assertIn("discount_pct", cll_up_lat["node_badges"]["discounts"]["columns"])
+
+        # 3. Downstream CLL из источников сквозь подзапрос и LATERAL
+        cll_down_sq = trace_column_lineage(eng, "raw_a", "val")
+        self.assertIn("mart_sq_lat", cll_down_sq["node_badges"])
+        self.assertIn("double_val", cll_down_sq["node_badges"]["mart_sq_lat"]["columns"])
+
+        cll_down_lat = trace_column_lineage(eng, "discounts", "discount_pct")
+        self.assertIn("mart_sq_lat", cll_down_lat["node_badges"])
+        self.assertIn("rank_discount", cll_down_lat["node_badges"]["mart_sq_lat"]["columns"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -122,19 +122,31 @@ window.GraphDetective = {
       if (!consumerNode || !aliasMap) continue;
 
       const bindings = [];
-      if (consumerNode.from_source && consumerNode.from_source.alias && consumerNode.from_source.table) {
+      if (consumerNode.from_source && consumerNode.from_source.alias) {
+        const fromTables =
+          Array.isArray(consumerNode.from_source.source_tables) && consumerNode.from_source.source_tables.length
+            ? consumerNode.from_source.source_tables
+            : consumerNode.from_source.table
+            ? [consumerNode.from_source.table]
+            : [];
         bindings.push({
           aliasLow: consumerNode.from_source.alias.toLowerCase(),
           aliasDisp: consumerNode.from_source.alias,
-          table: consumerNode.from_source.table,
+          tables: fromTables,
         });
       }
       for (const j of consumerNode.joins || []) {
-        if (j.alias && j.table) {
+        if (j.alias) {
+          const jTables =
+            Array.isArray(j.source_tables) && j.source_tables.length
+              ? j.source_tables
+              : j.table
+              ? [j.table]
+              : [];
           bindings.push({
             aliasLow: j.alias.toLowerCase(),
             aliasDisp: j.alias,
-            table: j.table,
+            tables: jTables,
           });
         }
       }
@@ -142,32 +154,36 @@ window.GraphDetective = {
       for (const b of bindings) {
         if (!aliasMap[b.aliasLow]) continue;
         const pal = this._getAliasColorObj(consumerNid, b.aliasLow);
-        const srcNid = this._resolveSourceNodeId(consumerNid, b.table);
-        if (!srcNid) continue;
+        for (const rawTbl of b.tables) {
+          const srcNid = this._resolveSourceNodeId(consumerNid, rawTbl);
+          if (!srcNid) continue;
 
-        const visSrcId = resolveVisibleId(srcNid);
-        const visDstId = resolveVisibleId(consumerNid);
+          const visSrcId = resolveVisibleId(srcNid);
+          const visDstId = resolveVisibleId(consumerNid);
 
-        if (!nodeHalos[visSrcId]) nodeHalos[visSrcId] = [];
-        if (!nodeHalos[visSrcId].some((h) => h.aliasLow === b.aliasLow && h.consumerNid === consumerNid)) {
-          nodeHalos[visSrcId].push({
-            aliasLow: b.aliasLow,
-            alias: b.aliasDisp,
-            consumerNid,
-            pal,
-          });
-        }
-
-        if (visSrcId !== visDstId) {
-          const pairKey = `${visSrcId}->${visDstId}`;
-          if (!edgeHighlights[pairKey]) {
-            edgeHighlights[pairKey] = [];
+          if (!nodeHalos[visSrcId]) nodeHalos[visSrcId] = [];
+          if (!nodeHalos[visSrcId].some((h) => h.aliasLow === b.aliasLow && h.consumerNid === consumerNid)) {
+            nodeHalos[visSrcId].push({
+              aliasLow: b.aliasLow,
+              alias: b.aliasDisp,
+              consumerNid,
+              pal,
+            });
           }
-          edgeHighlights[pairKey].push({
-            aliasLow: b.aliasLow,
-            alias: b.aliasDisp,
-            pal,
-          });
+
+          if (visSrcId !== visDstId) {
+            const pairKey = `${visSrcId}->${visDstId}`;
+            if (!edgeHighlights[pairKey]) {
+              edgeHighlights[pairKey] = [];
+            }
+            if (!edgeHighlights[pairKey].some((eh) => eh.aliasLow === b.aliasLow)) {
+              edgeHighlights[pairKey].push({
+                aliasLow: b.aliasLow,
+                alias: b.aliasDisp,
+                pal,
+              });
+            }
+          }
         }
       }
     }

@@ -297,9 +297,15 @@ class SQLUntanglerEngine(ASTMutatorMixin, GraphBuilderMixin, DuckDBSandboxMixin)
 
         dups = [it["table_name"] for it in self.script_outline if it.get("duplicate_create_count", 0) > 1]
         dup_warn = f" ⚠️ Найдены дубли CREATE: {', '.join(sorted(set(dups)))}!" if dups else ""
+        ins_over = parsed.get("insert_limit_exceeded") or {}
+        ins_warn = (
+            f" ⚠️ Превышен лимит 100 INSERT на таблицу ({', '.join(f'{t}: +{c} проп.' for t, c in sorted(ins_over.items()))})!"
+            if ins_over
+            else ""
+        )
         self.last_action_log = (
             f"✅ Скрипт разобран: блоков — {len(self.script_outline)} "
-            f"(расчётных таблиц: {len(self.queries)}).{dup_warn}"
+            f"(расчётных таблиц: {len(self.queries)}).{dup_warn}{ins_warn}"
         )
         return self.build_graph_state()
 
