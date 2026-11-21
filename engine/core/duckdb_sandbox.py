@@ -700,9 +700,19 @@ class DuckDBSandboxMixin:
                         total_cnt = con.execute(f"SELECT COUNT(*) FROM {tbl_ref}").fetchone()[0]
                         raw_rows = raw_rows[:MAX_PREVIEW_ROWS]
                     rows = [dict(zip(cols, r)) for r in raw_rows]
+
+                    col_types: Dict[str, str] = {}
+                    try:
+                        for d_row in con.execute(f"DESCRIBE {tbl_ref}").fetchall():
+                            if d_row and len(d_row) >= 2 and d_row[0]:
+                                col_types[str(d_row[0])] = str(d_row[1])
+                    except DUCKDB_ERRORS:
+                        col_types = {}
+
                     entry_res = {
                         "count": total_cnt,
                         "rows": rows,
+                        "column_types": col_types,
                         "truncated": total_cnt > MAX_PREVIEW_ROWS,
                         "preview_limit": MAX_PREVIEW_ROWS,
                         "error": None,

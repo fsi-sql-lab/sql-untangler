@@ -243,6 +243,7 @@ window.InspectorTab = {
       return;
     }
 
+    const colTypesMap = currEx.column_types || {};
     grid.innerHTML = `
       ${dataSwitcherHtml}
       <table class="grid"><thead><tr>${cols
@@ -251,7 +252,11 @@ window.InspectorTab = {
           const thStyle = isTraced
             ? "cursor:pointer; background:var(--accent-soft); color:var(--accent); border-bottom:2px solid var(--accent);"
             : "cursor:pointer;";
-          return `<th style="${thStyle}" onclick="GraphDetective.traceColumn('${node.node_id}', '${App.esc(c)}')" title="Кликните, чтобы подсветить на графе, откуда рождается и куда течёт колонка '${App.esc(c)}'">${App.esc(c)}</th>`;
+          const rawT = colTypesMap[c] || App.getColumnType(node.node_id, c, node.owner_table);
+          const shortT = App.formatShortType(rawT);
+          const typePill = shortT ? ` <span class="col-type-badge">${App.esc(shortT)}</span>` : "";
+          const tipType = rawT ? ` [${rawT}]` : "";
+          return `<th style="${thStyle}" onclick="GraphDetective.traceColumn('${node.node_id}', '${App.esc(c)}')" title="Кликните, чтобы подсветить на графе, откуда рождается и куда течёт колонка '${App.esc(c)}'${App.esc(tipType)}">${App.esc(c)}${typePill}</th>`;
         })
         .join("")}</tr></thead><tbody>${rows
         .map((r) => `<tr>${cols.map((c) => `<td>${this._formatCellDisplayValue(r[c])}</td>`).join("")}</tr>`)
@@ -453,9 +458,16 @@ window.InspectorTab = {
         }
 
         const usedListStr = App.esc(usedBy.join(", ")).replace(/'/g, "\\'");
+        const pFullT = App.getColumnType(node.node_id, p.alias, node.owner_table);
+        const pShortT = App.formatShortType(pFullT);
+        const pTypeBadge = pShortT
+          ? `<span class="col-type-badge" title="Тип в DuckDB: ${App.esc(pFullT)}">${App.esc(pShortT)}</span>`
+          : "";
+
         return `
         <div class="proj-row ${statusCls}">
           <input class="proj-input" id="proj-inp-${p.proj_idx}" value="${App.esc(p.sql)}" />
+          ${pTypeBadge}
           ${badgeHtml}
           <button onclick="GraphDetective.traceColumn('${node.node_id}', '${App.esc(p.alias)}')" title="Показать трассировку поля '${App.esc(p.alias)}' на графе (Column Lineage)">🧬</button>
           <button onclick="InspectorTab.saveProjection('${node.node_id}', ${p.proj_idx})" title="Проверить и сохранить">💾</button>
@@ -469,11 +481,15 @@ window.InspectorTab = {
            <div class="muted-note" style="margin-bottom:4px;">💡 Доступные поля источников (кликните для вставки):</div>
            <div style="display:flex; flex-wrap:wrap; gap:4px;">
              ${avail
-               .map(
-                 (c) => `<button style="font-size:11px; padding:2px 7px;" onclick="InspectorTab.insertAvailableCol('${App.esc(c.expr)}')">
-                   <b>${App.esc(c.alias)}</b>.${App.esc(c.column)}
-                 </button>`
-               )
+               .map((c) => {
+                 const fullT = App.getColumnType(c.source_table, c.column, node.owner_table);
+                 const shortT = App.formatShortType(fullT);
+                 const tTag = shortT ? ` <span class="col-type-badge">${App.esc(shortT)}</span>` : "";
+                 const tip = fullT ? `Тип в DuckDB: ${fullT} (источник: ${c.source_table})` : `Источник: ${c.source_table}`;
+                 return `<button style="font-size:11px; padding:2px 7px;" title="${App.esc(tip)}" onclick="InspectorTab.insertAvailableCol('${App.esc(c.expr)}')">
+                   <b>${App.esc(c.alias)}</b>.${App.esc(c.column)}${tTag}
+                 </button>`;
+               })
                .join("")}
            </div>
          </div>`

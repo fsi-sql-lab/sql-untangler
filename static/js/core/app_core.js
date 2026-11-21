@@ -519,6 +519,39 @@ window.App = {
     await EditorTab.formatSql(cfg);
   },
 
+  getColumnType(tableOrNodeId, colName, ownerTable = "") {
+    if (!colName || !this.state || !this.state.execution) return "";
+    const execMap = this.state.execution;
+    const cLow = String(colName).toLowerCase();
+    const tRaw = String(tableOrNodeId || "").trim();
+    const tLow = tRaw.toLowerCase();
+    const candidates = [tRaw, tLow];
+    if (ownerTable && tLow && !tLow.includes("::cte::")) {
+      candidates.unshift(`${ownerTable}::cte::${tLow}`);
+    }
+    for (const key of candidates) {
+      const ex = execMap[key];
+      const typesMap = ex && ex.column_types;
+      if (!typesMap) continue;
+      if (typesMap[colName]) return String(typesMap[colName]);
+      for (const [k, v] of Object.entries(typesMap)) {
+        if (k.toLowerCase() === cLow) return String(v);
+      }
+    }
+    return "";
+  },
+
+  formatShortType(rawType) {
+    if (!rawType) return "";
+    const up = String(rawType).toUpperCase().trim();
+    if (up === "INTEGER") return "INT";
+    if (up === "BOOLEAN") return "BOOL";
+    if (up === "DOUBLE") return "DOUBLE";
+    if (up === "TIMESTAMP WITH TIME ZONE") return "TIMESTAMPTZ";
+    if (up.startsWith("VARCHAR")) return "VARCHAR";
+    return up;
+  },
+
   bindColumnAutocomplete(inputEl, nodeId, useOutputCols = false) {
     if (!inputEl) return;
     inputEl.setAttribute("autocomplete", "off");
@@ -557,15 +590,21 @@ window.App = {
       popup.style.top = `${Math.min(window.innerHeight - 220, rect.bottom + 4)}px`;
       popup.style.display = "block";
 
+      const ownerTbl = node.owner_table || "";
       popup.innerHTML = filtered
         .slice(0, 18)
-        .map(
-          (c) => `
+        .map((c) => {
+          const fullT = this.getColumnType(useOutputCols ? nodeId : c.source_table, c.column, ownerTbl);
+          const shortT = this.formatShortType(fullT);
+          const typeHtml = shortT
+            ? `<span class="col-type-badge" title="${this.esc(fullT)}">${this.esc(shortT)}</span>`
+            : "";
+          return `
         <div class="ac-item" data-expr="${this.esc(c.expr)}" onmousedown="event.preventDefault(); App.applyAutocompleteItem(this.getAttribute('data-expr'))">
-          <span><b>${this.esc(c.expr)}</b></span>
+          <span><b>${this.esc(c.expr)}</b> ${typeHtml}</span>
           <span class="muted-note">${this.esc(c.source_table)}</span>
-        </div>`
-        )
+        </div>`;
+        })
         .join("");
       this._acTargetInput = inputEl;
       this._acTokenLen = token.length;

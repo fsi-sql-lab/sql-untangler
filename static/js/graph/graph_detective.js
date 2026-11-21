@@ -429,7 +429,12 @@ window.GraphDetective = {
     const clearBtn = document.getElementById("graph-det-clear-btn");
     if (!banner) return;
     const trVerdict = window.I18n ? I18n.trText(verdictText) : verdictText;
+    const linkedHtml =
+      window.GraphTab && GraphTab.linkifyNodeNamesInText
+        ? GraphTab.linkifyNodeNamesInText(trVerdict)
+        : App.esc(trVerdict);
     const saveLbl = window.I18n ? I18n.trText("💾 Сохранить отчёт") : "💾 Сохранить отчёт";
+    banner.classList.remove("is-audit-banner");
     banner.style.display = "flex";
     banner.style.justifyContent = "space-between";
     banner.style.alignItems = "center";
@@ -438,7 +443,7 @@ window.GraphDetective = {
     banner.style.background = "";
     banner.style.color = "";
     banner.innerHTML = `
-      <span style="flex:1; user-select:text; cursor:text;">${App.esc(trVerdict)}</span>
+      <span style="flex:1; user-select:text; cursor:text;">${linkedHtml}</span>
       <button class="btn-primary"
               onclick="GraphDetective.saveCurrentReport()"
               title="Сохранить этот отчёт Сыщика (вместе с текущим финальным SQL) во вкладку «3. Diff и Финал ➔ Отчёты сыщика»"
@@ -682,15 +687,20 @@ window.GraphDetective = {
       )
       .join(" ");
 
+    const ownerTbl = (node && node.owner_table) ? node.owner_table : "";
     const colChipsHtml = availCols
       .map((c) => {
         const expr = (c.expr || c.column) + " = ";
+        const fullT = App.getColumnType(c.source_table, c.column, ownerTbl);
+        const shortT = App.formatShortType(fullT);
+        const tTag = shortT ? ` <span class="col-type-badge">${App.esc(shortT)}</span>` : "";
         return `
         <span class="badge-pill"
               style="cursor:pointer;"
+              title="${App.esc(fullT ? `Тип: ${fullT} (${c.source_table})` : (c.source_table || ""))}"
               data-val="${App.esc(expr)}"
               onmousedown="event.preventDefault(); event.stopPropagation(); GraphDetective.insertIntoCondModalFromEl(this, false)">
-          ➕ <code>${App.esc(c.expr || c.column)}</code>
+          ➕ <code>${App.esc(c.expr || c.column)}</code>${tTag}
         </span>`;
       })
       .join(" ");

@@ -1,6 +1,7 @@
 // Файл: static/js/graph/graph_tab.js
 // Отвечает за рендер карточек узлов, пилюль условий (с чекбоксом временного отключения),
-// цветных ореолов карточек-источников при клике по алиасам, автоаудит рисков запроса и журнал истории.
+// цветных ореолов карточек-источников при клике по алиасам, автоаудит рисков запроса,
+// кликабельный переход к узлам из верхнего баннера и журнал истории.
 // Защищён от потери графа при сетевых сбоях и ошибках API (_applyGraphStateResponse).
 
 window.GraphTab = {
@@ -37,6 +38,7 @@ window.GraphTab = {
       const detBanner = document.getElementById("graph-det-verdict-banner");
       const detClearBtn = document.getElementById("graph-det-clear-btn");
       if (detBanner) {
+        detBanner.classList.remove("is-audit-banner");
         detBanner.style.display = "none";
         detBanner.innerHTML = "";
       }
@@ -52,6 +54,87 @@ window.GraphTab = {
     }
     App.renderAll();
     return true;
+  },
+
+  focusNodeById(nodeId) {
+    const nodes = (App.state && App.state.nodes) ? App.state.nodes : {};
+    if (!nodeId || !nodes[nodeId]) return;
+    const node = nodes[nodeId];
+
+    // Если это CTE внутри свёрнутого WITH-контейнера, автоматически разворачиваем кластер
+    if (node.node_type === "cte" && this.collapsedClusters[node.owner_table]) {
+      delete this.collapsedClusters[node.owner_table];
+    }
+
+    App.selectedNodeId = nodeId;
+    this.render();
+    if (window.InspectorTab) InspectorTab.render();
+
+    if (window.GraphCanvas && GraphCanvas.panToNode) {
+      GraphCanvas.panToNode(nodeId);
+    }
+
+    const cardEl = document.querySelector(`.node-card[data-node-id="${nodeId}"]`);
+    if (cardEl) {
+      cardEl.classList.remove("node-Locate-pulse");
+      void cardEl.offsetWidth;
+      cardEl.classList.add("node-Locate-pulse");
+      setTimeout(() => cardEl.classList.remove("node-Locate-pulse"), 1100);
+    }
+  },
+
+  linkifyNodeNamesInText(rawText) {
+    if (!rawText) return "";
+    const text = String(rawText);
+    const nodes = (App.state && App.state.nodes) ? App.state.nodes : {};
+    const nodeEntries = Object.entries(nodes);
+    if (!nodeEntries.length) return App.esc(text);
+
+    const detBadges =
+      window.GraphDetective && GraphDetective.detectiveResult && GraphDetective.detectiveResult.node_badges
+        ? GraphDetective.detectiveResult.node_badges
+        : {};
+
+    const tokenToNid = new Map();
+    // 1. Сначала регистрируем полные node_id (например owner::cte::name и table_name)
+    for (const [nid] of nodeEntries) {
+      tokenToNid.set(nid.toLowerCase(), nid);
+    }
+    // 2. Затем короткие title (предпочитая узлы, участвующие в текущем расследовании Сыщика)
+    for (const [nid, nObj] of nodeEntries) {
+      const titleLow = String(nObj.title || "").trim().toLowerCase();
+      if (!titleLow) continue;
+      if (!tokenToNid.has(titleLow) || detBadges[nid]) {
+        tokenToNid.set(titleLow, nid);
+      }
+    }
+
+    const keys = Array.from(tokenToNid.keys())
+      .filter((k) => k.length >= 2)
+      .sort((a, b) => b.length - a.length);
+    if (!keys.length) return App.esc(text);
+
+    const escapedAlt = keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+    const rx = new RegExp(`(?<![a-zA-Z0-9_])(${escapedAlt})(?![a-zA-Z0-9_])`, "gi");
+
+    let out = "";
+    let lastIdx = 0;
+    let m;
+    while ((m = rx.exec(text)) !== null) {
+      const matchStr = m[0];
+      const matchedNid = tokenToNid.get(matchStr.toLowerCase());
+      if (!matchedNid) continue;
+      if (m.index > lastIdx) {
+        out += App.esc(text.slice(lastIdx, m.index));
+      }
+      const safeNidArg = App.esc(matchedNid).replace(/'/g, "\\'");
+      out += `<button type="button" class="banner-node-link" onclick="GraphTab.focusNodeById('${safeNidArg}')" title="Перейти к узлу «${App.esc(matchedNid)}» на графе">🎯 ${App.esc(matchStr)}</button>`;
+      lastIdx = m.index + matchStr.length;
+    }
+    if (lastIdx < text.length) {
+      out += App.esc(text.slice(lastIdx));
+    }
+    return out;
   },
 
   toggleSubgraphFocus(e, nodeId) {
@@ -203,26 +286,28 @@ window.GraphTab = {
 
     const audit = (App.state && App.state.query_audit) ? App.state.query_audit : null;
     const useAudit = Boolean(!detRes && this.showAuditHighlights && audit && audit.total_issues > 0);
-    if (useAudit) {
-      for (const wp of audit.warn_preds || []) culpritPreds.add(wp);
-      for (const wj of audit.warn_joins || []) culpritJoins.add(wj);
-    }
+    const auditWarnPreds = new Set(useAudit ? (audit.warn_preds || []) : []);
+    const auditWarnJoins = new Set(useAudit ? (audit.warn_joins || []) : []);
 
     const banner = document.getElementById("graph-det-verdict-banner");
     const compactAuditBtn = document.getElementById("graph-audit-compact-btn");
     if (banner && !detRes) {
       if (audit && audit.total_issues > 0) {
         if (this.showAuditHighlights) {
+          banner.classList.add("is-audit-banner");
           banner.style.display = "flex";
           banner.style.justifyContent = "space-between";
           banner.style.alignItems = "center";
           if (compactAuditBtn) compactAuditBtn.style.display = "none";
           const firstIssue = audit.issues[0];
+          const issueNodeHtml = this.linkifyNodeNamesInText(firstIssue.node_id || "");
+          const issueDetailHtml = this.linkifyNodeNamesInText(firstIssue.detail || "");
           banner.innerHTML = `
-            <span>🛡️ <b>Автоаудит запроса (найдено рисков: ${audit.total_issues}):</b> ${App.esc(firstIssue.title)} в узле «${App.esc(firstIssue.node_id)}» — ${App.esc(firstIssue.detail)}</span>
+            <span>🛡️ <b>Автоаудит запроса (найдено рисков: ${audit.total_issues}):</b> ${App.esc(firstIssue.title)} в узле ${issueNodeHtml} — ${issueDetailHtml}</span>
             <button onclick="GraphTab.toggleAuditHighlights()" style="margin-left:10px; flex-shrink:0; padding:2px 8px; font-size:11px;">🙈 Скрыть подсветку рисков</button>
           `;
         } else {
+          banner.classList.remove("is-audit-banner");
           banner.style.display = "none";
           if (compactAuditBtn) {
             compactAuditBtn.style.display = "inline-flex";
@@ -230,11 +315,13 @@ window.GraphTab = {
           }
         }
       } else {
+        banner.classList.remove("is-audit-banner");
         banner.style.display = "none";
         if (compactAuditBtn) compactAuditBtn.style.display = "none";
       }
-    } else if (compactAuditBtn) {
-      compactAuditBtn.style.display = "none";
+    } else {
+      if (banner) banner.classList.remove("is-audit-banner");
+      if (compactAuditBtn) compactAuditBtn.style.display = "none";
     }
 
     const aliasHl =
@@ -402,7 +489,7 @@ window.GraphTab = {
       if (useAudit && audit.node_warnings && audit.node_warnings[nid]) {
         for (const wItem of audit.node_warnings[nid]) {
           const wDiv = document.createElement("div");
-          wDiv.className = "det-node-banner status-dup_propagated";
+          wDiv.className = "det-node-banner status-audit_warn";
           wDiv.innerHTML = `<div>${App.esc(wItem.title)}</div><div style="font-weight:400;font-size:11px;margin-top:2px;">${App.esc(wItem.detail)}</div>`;
           body.appendChild(wDiv);
         }
@@ -411,7 +498,7 @@ window.GraphTab = {
       const unionBranchesCnt = node.union_branches ? node.union_branches : 0;
       if (unionBranchesCnt > 1) {
         const uDiv = document.createElement("div");
-        uDiv.className = "foreign-cluster-badge";
+        uDiv.className = "linter-hint-badge";
         uDiv.style.display = "flex";
         uDiv.style.justifyContent = "space-between";
         uDiv.style.alignItems = "center";
@@ -429,7 +516,7 @@ window.GraphTab = {
       const sqWarns = node.subquery_warnings ? node.subquery_warnings : [];
       if (sqWarns.length > 0) {
         const sqDiv = document.createElement("div");
-        sqDiv.className = "foreign-cluster-badge";
+        sqDiv.className = "linter-hint-badge";
         sqDiv.style.display = "flex";
         sqDiv.style.justifyContent = "space-between";
         sqDiv.style.alignItems = "center";
@@ -446,7 +533,7 @@ window.GraphTab = {
 
       if (node.has_select_star && node.node_type !== "staging") {
         const starDiv = document.createElement("div");
-        starDiv.className = "foreign-cluster-badge";
+        starDiv.className = "linter-hint-badge";
         starDiv.style.display = "flex";
         starDiv.style.justifyContent = "space-between";
         starDiv.style.alignItems = "center";
@@ -470,15 +557,22 @@ window.GraphTab = {
       for (const j of nodeJoins) {
         const jZoneKey = `${nid}|JOIN_${j.join_idx}`;
         const isCulpritJoin = culpritJoins.has(jZoneKey);
+        const isAuditJoin = !isCulpritJoin && auditWarnJoins.has(jZoneKey);
         const jBox = document.createElement("div");
-        jBox.className = "clause-box drop-zone" + (isCulpritJoin ? " culprit-highlight" : "");
+        jBox.className =
+          "clause-box drop-zone" +
+          (isCulpritJoin ? " culprit-highlight" : isAuditJoin ? " audit-warn-highlight" : "");
         jBox.dataset.zoneKey = jZoneKey;
         const baseType = j.join_type.replace(" LATERAL", "");
         const joinOpts = ["INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "CROSS JOIN"]
           .map((t) => `<option value="${t}" ${baseType === t ? "selected" : ""}>${t}</option>`)
           .join("");
         const latTag = j.is_lateral ? `<span class="moved-tag">🔗 LATERAL</span>` : "";
-        const culpritJoinTag = isCulpritJoin ? `<span class="badge-pill badge-err">💀 Причина здесь!</span>` : "";
+        const culpritJoinTag = isCulpritJoin
+          ? `<span class="badge-pill badge-err">💀 Причина здесь!</span>`
+          : isAuditJoin
+          ? `<span class="badge-pill badge-audit">🛡️ Риск JOIN</span>`
+          : "";
         const jAliasBadge = GraphDetective.renderAliasBadgeHtml(nid, j.alias);
         jBox.innerHTML = `
           <div class="clause-title">
@@ -487,7 +581,9 @@ window.GraphTab = {
             <button class="btn-icon" onclick="GraphTab.promptAddPredicate('${nid}', 'JOIN_${j.join_idx}')" title="Добавить условие ON">➕</button>
           </div>
         `;
-        for (const p of j.on_preds) jBox.appendChild(this.createPredPill(nid, p, culpritPreds.has(p.pred_id)));
+        for (const p of j.on_preds) {
+          jBox.appendChild(this.createPredPill(nid, p, culpritPreds.has(p.pred_id), auditWarnPreds.has(p.pred_id)));
+        }
         jBox.appendChild(this.createVerdictDiv());
         this.bindDropZone(jBox);
         body.appendChild(jBox);
@@ -507,7 +603,7 @@ window.GraphTab = {
         </div>`;
       const wherePredsList = node.where_preds ? node.where_preds : [];
       for (const p of wherePredsList) {
-        wBox.appendChild(this.createPredPill(nid, p, culpritPreds.has(p.pred_id)));
+        wBox.appendChild(this.createPredPill(nid, p, culpritPreds.has(p.pred_id), auditWarnPreds.has(p.pred_id)));
       }
       wBox.appendChild(this.createVerdictDiv());
       this.bindDropZone(wBox);
@@ -523,7 +619,7 @@ window.GraphTab = {
           const groupByHtml = GraphDetective.highlightAliasRefsInSql(nid, groupByList.join(", "));
           hBox.innerHTML = `<div class="clause-title"><span>GROUP BY (${groupByHtml}) / HAVING</span></div>`;
           for (const p of havingPredsList) {
-            hBox.appendChild(this.createPredPill(nid, p, culpritPreds.has(p.pred_id)));
+            hBox.appendChild(this.createPredPill(nid, p, culpritPreds.has(p.pred_id), auditWarnPreds.has(p.pred_id)));
           }
           hBox.appendChild(this.createVerdictDiv());
           this.bindDropZone(hBox);
@@ -577,20 +673,25 @@ window.GraphTab = {
     this._applyGraphStateResponse(res, { showLastLog: true });
   },
 
-  createPredPill(nodeId, pred, isCulprit = false) {
+  createPredPill(nodeId, pred, isCulprit = false, isAuditWarn = false) {
     const pill = document.createElement("div");
     const hist = pred.history ? pred.history : [];
     const isMoved = hist.length > 0;
     const isDisabled = Boolean(pred.disabled);
+    const isAuditOnly = !isCulprit && isAuditWarn;
     pill.className =
       "pred-pill" +
       (isMoved ? " pred-moved" : "") +
-      (isCulprit ? " culprit-highlight" : "") +
+      (isCulprit ? " culprit-highlight" : isAuditOnly ? " audit-warn-highlight" : "") +
       (isDisabled ? " pred-disabled" : "");
     pill.draggable = true;
 
     const movedTag = isMoved ? `<span class="moved-tag">✨ изм.</span>` : "";
-    const culpritTag = isCulprit ? `<span class="badge-pill badge-err">💀 Отсекло данные!</span>` : "";
+    const culpritTag = isCulprit
+      ? `<span class="badge-pill badge-err">💀 Отсекло данные!</span>`
+      : isAuditOnly
+      ? `<span class="badge-pill badge-audit">🛡️ Риск</span>`
+      : "";
     const sqlHtml = GraphDetective.highlightAliasRefsInSql(nodeId, pred.sql);
     const safeOldSql = App.esc(pred.sql);
     const chkAttr = isDisabled ? "" : "checked";

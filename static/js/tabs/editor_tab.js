@@ -22,6 +22,10 @@ window.EditorTab = {
   prettyLayoutMode: localStorage.getItem("sqlu_pretty_mode") || "layered",
   prettyTopoSort: localStorage.getItem("sqlu_pretty_topo") !== "0",
   prettySectionHeaders: localStorage.getItem("sqlu_pretty_headers") === "1",
+  _lastTypingPushTs: 0,
+  _syncTimer: null,
+  _isTypingDirty: false,
+  SYNTAX_DEBOUNCE_MS: 1100,
 
   initFromState() {
     this._bindGlobalUndoRedoShortcuts();
@@ -288,32 +292,36 @@ window.EditorTab = {
     }
     ta.value = newStr;
     this._lastVal = newStr;
+    this._isTypingDirty = false;
     if (this.recomputeSearchMatches) this.recomputeSearchMatches(false);
     this.updateHighlight();
     this._updateUndoRedoButtonsUI();
   },
 
   onInput() {
+    if (this.isReadOnly) return;
     if (window.InspectorTab && InspectorTab._clearStaleDetectiveHighlight) {
       InspectorTab._clearStaleDetectiveHighlight();
     }
-
-    if (this.isReadOnly) return;
     const ta = document.getElementById("inp-batch-sql");
     const prevVal = this._lastVal !== undefined ? this._lastVal : "";
     if (ta.value !== prevVal) {
       this._pushUndoSnapshot(prevVal, "⌨️ Редактирование кода", true);
     }
     this._lastVal = ta.value;
+    this._isTypingDirty = true;
     if (this.hideFloatingDeleteBtn) this.hideFloatingDeleteBtn();
     if (this.recomputeSearchMatches) this.recomputeSearchMatches(false);
     this.updateHighlight();
 
     clearTimeout(this._syncTimer);
     this._syncTimer = setTimeout(async () => {
+      this._syncTimer = null;
       await this.syncWithBackend(false);
+      this._isTypingDirty = false;
+      this.updateHighlight();
       this.syncOutlineHighlightByCursor();
-    }, 380);
+    }, this.SYNTAX_DEBOUNCE_MS);
   },
 
   syncOutlineHighlightByCursor() {
@@ -525,9 +533,9 @@ window.EditorTab = {
     }
 
     const outline = (App.state && App.state.script_outline) ? App.state.script_outline : [];
-    const errLines = new Set(
-      outline.filter((it) => it.kind === "error" && it.error_line).map((it) => it.error_line)
-    );
+    const errLines = this._isTypingDirty
+      ? new Set()
+      : new Set(outline.filter((it) => it.kind === "error" && it.error_line).map((it) => it.error_line));
     const rawLinesCount = Math.max(1, raw.split("\n").length);
 
     if (errLines.size > 0) {
