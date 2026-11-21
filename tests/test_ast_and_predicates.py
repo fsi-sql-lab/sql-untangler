@@ -438,5 +438,36 @@ class TestAstAndPredicates(unittest.TestCase):
                     if len(node.body) == 1 and isinstance(node.body[0], py_ast.Pass):
                         self.fail(f"Обнаружен тихий except: pass в файле {fpath.name} (строка {node.lineno})")
 
+    def test_having_forbids_ungrouped_columns_and_warns_on_grouped_columns(self) -> None:
+        """
+        При GROUP BY:
+        1) Неагрегированное условие по колонке НЕ из GROUP BY (o.promo_cd) -> FORBIDDEN для HAVING.
+        2) Неагрегированное условие по колонке ИЗ GROUP BY (o.client_id, включая позиционный GROUP BY 1) -> WARNING (без ✅).
+        3) Агрегатное условие (SUM(o.amount) > 100) -> ALLOWED для HAVING.
+        """
+        grp_sql = """
+        CREATE TABLE raw_orders (order_id INT, client_id INT, amount DECIMAL(10, 2), promo_cd VARCHAR(20));
+        CREATE TABLE mart_grp AS
+        SELECT o.client_id, SUM(o.amount) AS total_amt
+        FROM raw_orders AS o
+        WHERE o.promo_cd = 'PRM_10' AND o.client_id = 1
+        GROUP BY 1
+        HAVING SUM(o.amount) > 100;
+        """
+        self.eng.sync_script_text(grp_sql)
+
+        z_ungrouped = self.eng.evaluate_all_drop_zones("mart_grp|WHERE|0")
+        self.assertEqual(z_ungrouped["mart_grp|HAVING"]["status"], "FORBIDDEN")
+        self.assertIn("GROUP BY", z_ungrouped["mart_grp|HAVING"]["reason"])
+        with self.assertRaises(ValueError):
+            self.eng.move_predicate("mart_grp|WHERE|0", "mart_grp|HAVING")
+
+        z_grouped = self.eng.evaluate_all_drop_zones("mart_grp|WHERE|1")
+        self.assertEqual(z_grouped["mart_grp|HAVING"]["status"], "WARNING")
+        self.assertNotIn("✅", z_grouped["mart_grp|HAVING"]["reason"])
+
+        z_agg = self.eng.evaluate_all_drop_zones("mart_grp|HAVING|0")
+        self.assertEqual(z_agg["mart_grp|WHERE"]["status"], "FORBIDDEN")
+
 if __name__ == "__main__":
     unittest.main()

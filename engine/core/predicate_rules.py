@@ -255,7 +255,7 @@ def evaluate_drop_zones_for_predicate(
         if target_nid == src_node_id:
             _eval_same_node_zones(
                 target_nid, target_node, src_sel, src_zone, src_alias_map,
-                pred_aliases, is_agg_pred, has_group_by, zones_report
+                pred_expr, pred_aliases, is_agg_pred, has_group_by, zones_report
             )
         elif target_node["node_type"] == "staging":
             _eval_staging_drop_zone(
@@ -313,12 +313,86 @@ def _eval_staging_drop_zone(
     }
 
 
+def _find_ungrouped_columns_for_having(pred_expr: exp.Expression, sel: exp.Select) -> List[str]:
+    """
+    Возвращает список колонок из pred_expr, которые используются вне агрегатных функций
+    и НЕ входят в список выражений GROUP BY данного SELECT (такое условие невалидно в HAVING).
+    """
+    group_c = sel.args.get("group")
+    group_exprs = list(group_c.expressions) if group_c else []
+    out_to_inner, _ = build_projection_maps(sel)
+    select_exprs = list(sel.expressions)
+
+    grouped_sqls: Set[str] = set()
+    grouped_cols: Set[Tuple[str, str]] = set()
+    grouped_unqual_names: Set[str] = set()
+
+    def _register_group_expr(g_expr: exp.Expression) -> None:
+        clean_g = g_expr.this if isinstance(g_expr, exp.Alias) else g_expr
+        grouped_sqls.add(clean_g.sql().lower())
+        if isinstance(clean_g, exp.Column) and clean_g.name:
+            c_low = clean_g.name.lower()
+            t_low = (clean_g.table or "").lower()
+            grouped_cols.add((t_low, c_low))
+            grouped_unqual_names.add(c_low)
+            if not t_low and c_low in out_to_inner:
+                inner = out_to_inner[c_low]
+                grouped_sqls.add(inner.sql().lower())
+                if isinstance(inner, exp.Column) and inner.name:
+                    grouped_cols.add(((inner.table or "").lower(), inner.name.lower()))
+                    grouped_unqual_names.add(inner.name.lower())
+
+    for g in group_exprs:
+        if isinstance(g, exp.Literal) and g.is_int:
+            pos = int(g.this)
+            if 1 <= pos <= len(select_exprs):
+                proj = select_exprs[pos - 1]
+                if isinstance(proj, exp.Alias) and proj.alias:
+                    grouped_unqual_names.add(proj.alias.lower())
+                _register_group_expr(proj)
+        else:
+            _register_group_expr(g)
+
+    ungrouped: List[str] = []
+    seen_ungrouped: Set[str] = set()
+
+    def _prune(node: exp.Expression) -> bool:
+        if node is pred_expr:
+            return False
+        if isinstance(node, AGG_CLASSES):
+            return True
+        if isinstance(node, (exp.Select, exp.Subquery)):
+            return True
+        if grouped_sqls and node.sql().lower() in grouped_sqls:
+            return True
+        return False
+
+    for node in pred_expr.walk(bfs=False, prune=_prune):
+        if isinstance(node, AGG_CLASSES):
+            continue
+        if isinstance(node, exp.Column) and node.name:
+            c_low = node.name.lower()
+            t_low = (node.table or "").lower()
+            is_grouped = (
+                (t_low, c_low) in grouped_cols
+                or ("", c_low) in grouped_cols
+                or (not t_low and c_low in grouped_unqual_names)
+            )
+            if not is_grouped:
+                col_disp = node.sql()
+                if col_disp.lower() not in seen_ungrouped:
+                    seen_ungrouped.add(col_disp.lower())
+                    ungrouped.append(col_disp)
+
+    return ungrouped
+
 def _eval_same_node_zones(
     target_nid: str,
     target_node: Dict[str, Any],
     src_sel: exp.Select,
     src_zone: str,
     src_alias_map: Dict[str, Dict[str, Any]],
+    pred_expr: exp.Expression,
     pred_aliases: Set[str],
     is_agg_pred: bool,
     has_group_by: bool,
@@ -354,16 +428,32 @@ def _eval_same_node_zones(
 
     if src_zone == "HAVING":
         zones_report[having_key] = {"status": "SAME", "reason": "Условие уже в HAVING"}
-    elif is_agg_pred or has_group_by:
-        zones_report[having_key] = {
-            "status": "ALLOWED" if is_agg_pred else "WARNING",
-            "reason": "✅ Фильтрация групп после GROUP BY в секции HAVING.",
-        }
-    else:
+    elif not is_agg_pred and not has_group_by:
         zones_report[having_key] = {
             "status": "FORBIDDEN",
             "reason": "⛔ В узле нет GROUP BY и условие не содержит агрегатов.",
         }
+    else:
+        ungrouped_cols = _find_ungrouped_columns_for_having(pred_expr, src_sel)
+        if ungrouped_cols:
+            cols_str = ", ".join(ungrouped_cols)
+            zones_report[having_key] = {
+                "status": "FORBIDDEN",
+                "reason": (
+                    f"⛔ Нельзя перенести в HAVING: колонка {cols_str} не входит в GROUP BY "
+                    f"и не обёрнута в агрегатную функцию (COUNT/SUM/...)."
+                ),
+            }
+        elif is_agg_pred:
+            zones_report[having_key] = {
+                "status": "ALLOWED",
+                "reason": "✅ Фильтрация групп после GROUP BY в секции HAVING.",
+            }
+        else:
+            zones_report[having_key] = {
+                "status": "WARNING",
+                "reason": "⚠️ Условие по полю из GROUP BY допустимо в HAVING, но обычно эффективнее фильтровать в WHERE ДО группировки.",
+            }
 
     for j_info in target_node["joins"]:
         j_idx = j_info["join_idx"]
