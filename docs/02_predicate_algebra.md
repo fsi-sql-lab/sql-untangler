@@ -40,18 +40,25 @@ $$\sigma_p(R \bowtie_{\theta} S) \equiv (\sigma_p(R)) \bowtie_{\theta} S$$
 ### 2.1. Перенос предиката по левой (сохраняемой) таблице ($\text{Attr}(p) \subseteq \text{Attr}(R)$)
 * **Между `WHERE` и предком $R$ (`🟢 SAFE`):**
   Фильтрация левой таблицы после `LEFT JOIN` эквивалентна фильтрации левой таблицы до `LEFT JOIN`:
+
   $$\sigma_p(R \bowtie^{\text{L}}_{\theta} S) \equiv (\sigma_p(R)) \bowtie^{\text{L}}_{\theta} S$$
+
 * **Ловушка переноса левого фильтра внутрь `ON LEFT JOIN` (`🟡 WARNING`):**
   Перенос условия по левой таблице $R$ из `WHERE` внутрь секции `ON` левого соединения **меняет семантику запроса**:
+
   $$\sigma_p(R \bowtie^{\text{L}}_{\theta} S) \not\equiv R \bowtie^{\text{L}}_{\theta \land p} S$$
+
   В выражении $R \bowtie^{\text{L}}_{\theta \land p} S$ строки левой таблицы $R$, не удовлетворяющие условию $p$, **не удаляются из выборки** — они остаются в результате с заполненными `NULL` полями правой таблицы $S$.
 
 ### 2.2. Перенос предиката по правой (дополняемой) таблице ($\text{Attr}(p) \subseteq \text{Attr}(S)$)
 * **Между `ON LEFT JOIN` и предком $S$ (`🟢 SAFE`):**
   Фильтрация правой таблицы внутри секции `ON` левого соединения эквивалентна предварительной фильтрации источника $S$ до соединения (при условии, что в `ON` нет `OR` с левой таблицей):
+
   $$R \bowtie^{\text{L}}_{\theta \land p} S \equiv R \bowtie^{\text{L}}_{\theta} (\sigma_p(S))$$
+
 * **Ловушка выноса правого фильтра в `WHERE` (`🟡 WARNING` — «Убийство `LEFT JOIN`»):**
   Если предикат $p(S)$ является строгим (отвергает `NULL`, т.е. $p(\text{NULL}) = \text{FALSE/UNKNOWN}$, например `s.status = 'ACTIVE'`), то его вынос из `ON` в `WHERE` уничтожает все несовпавшие строки левой таблицы и **вырождает `LEFT JOIN` в `INNER JOIN`**:
+
   $$\sigma_p(R \bowtie^{\text{L}}_{\theta} S) \equiv \sigma_p(R \bowtie_{\theta} S)$$
 
 ---
@@ -87,14 +94,18 @@ $$\sigma_p(R \bowtie_{\theta} S) \equiv (\sigma_p(R)) \bowtie_{\theta} S$$
 
 Пусть дочерний узел $v_{\text{child}}$ определяет в секции `SELECT` список проекций:
 
-$$\mathcal{P}(v_{\text{child}}) = \{ e_1 \text{ AS } a_1, \; e_2 \text{ AS } a_2, \; \dots, \; e_k \text{ AS } a_k \}$$
+$$
+\mathcal{P}(v_{\text{child}}) = \lbrace e_1 \text{ AS } a_1, \quad e_2 \text{ AS } a_2, \quad \dots, \quad e_k \text{ AS } a_k \rbrace
+$$
 
 где $e_i$ — внутреннее выражение над источниками узла $v_{\text{child}}$, а $a_i$ — публичное выходное имя колонки.
 
 ### 4.1. При спускании фильтра вниз (`Pushdown`: $v_{\text{parent}} \to v_{\text{child}}$)
 Каждое вхождение колонки `child_alias.a_i` внутри переносимого предиката $p$ заменяется в синтаксическом дереве на соответствующее внутреннее выражение $(e_i)$:
 
-$$\mathcal{R}_{\text{down}}(p) = p\big[\text{childAlias}.a_i \mapsto e_i\big]$$
+$$
+\mathcal{R}_{\text{down}}(p) = p\big[\text{childAlias}.a_i \mapsto e_i\big]
+$$
 
 * **Пример:** если в `cte_orders` объявлено поле `COALESCE(o.amount, 0) * o.rate AS rub_amount`, а из внешней витрины в `cte_orders` спускается фильтр `cte_orders.rub_amount > 5000`, то внутри `cte_orders` условие автоматически переписывается в `COALESCE(o.amount, 0) * o.rate > 5000`.
 * Если внутреннее выражение $e_i$ содержит агрегатную функцию (`SUM(o.amount) AS total_amt`), то при спуске в `cte_orders` фильтр автоматически направляется не в секцию `WHERE`, а в секцию **`HAVING SUM(o.amount) > 5000`**.
@@ -124,7 +135,7 @@ $$\mathcal{R}_{\text{down}}(p) = p\big[\text{childAlias}.a_i \mapsto e_i\big]$$
    Движок выполняет пересчёт графа в локальной in-memory СУБД `DuckDB` и сравнивает снимки всех таблиц до ($\mathcal{S}_{\text{prev}}$) и после ($\mathcal{S}_{\text{curr}}$) переноса по двум критериям:
    * Совпадение мощности множества строк: $|M_{\text{prev}}| \stackrel{?}{=} |M_{\text{curr}}|$;
    * Построчное и поячеечное совпадение мультимножеств кортежей: $M_{\text{prev}} \stackrel{?}{\equiv} M_{\text{curr}}$.
-   
+
    В журнал истории графа и в уведомление пользователю выводится фактический вердикт на данных:
    * `✅ Эквивалентный перенос (данные 1 в 1)` — если $\forall m \in V_{\text{mart}}: M_{\text{prev}} \equiv M_{\text{curr}}$;
    * `⚠️ ВНИМАНИЕ (проверка DuckDB): перенос изменил результат на данных` — с указанием точной дельты строк (даже если общее число строк осталось прежним, но изменился их состав), позволяя откатить операцию в один клик (`↩️ Undo`).
