@@ -1824,6 +1824,44 @@ select id,
                          "При preserve_semicolon=True в конце фрагмента без ';' не должно появляться ';'")
         assert_lossless_ast(cte_inner, out_partial, dialect="postgres")
 
+    def test_13_tsql_cte_self_alias_and_trailing_logic_in_engine(self) -> None:
+        from engine.core.graph_engine import SQLUntanglerEngine
+
+        tsql_query = """
+with won as (
+      select deal_id, customer_id, amount
+        from deals
+       where status = 'won' and -- qq
+             closed_at >= cast('2026-10-01' as date) and
+             closed_at < cast('2026-11-01' as date)
+  ),
+     by_city as (
+      select c.city,
+       sum(w.amount) as total
+  from won as w
+ inner join customers as c
+         on c.customer_id = w.customer_id
+ group by c.city
+  )
+select top (10) city, total
+  from by_city
+ where total >= 100000
+ order by total desc;
+        """.strip()
+
+        eng = SQLUntanglerEngine(dialect="tsql")
+        for logic_mode in ("leading", "trailing"):
+            cfg = dict(FMT_PRESETS["river"], logic_op_style=logic_mode)
+            res = eng.format_editor_sql(tsql_query, new_config=cfg)
+            snippet = res["formatted_snippet"]
+            self.assertIn("-- qq", snippet)
+            self.assertIn("top (10)", snippet.lower())
+            assert_lossless_ast(tsql_query, snippet, dialect="tsql")
+            if logic_mode == "trailing":
+                self.assertIn("status = 'won' and -- qq", snippet.lower())
+            else:
+                self.assertIn("and closed_at >= cast('2026-10-01' as date)", snippet.lower())
+
 if __name__ == "__main__":
     t0 = time.perf_counter()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestSqlFormatterLosslessPostgres)

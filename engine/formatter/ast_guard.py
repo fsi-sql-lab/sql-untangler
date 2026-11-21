@@ -93,6 +93,24 @@ def _unwrap_redundant_paren(node: Optional[exp.Expression]) -> Optional[exp.Expr
         ):
             curr = curr.this
             continue
+        # В T-SQL sqlglot (qualify_derived_table_outputs) при .sql('tsql') дописывает
+        # избыточный самоалиас колонкам внутри CTE: deal_id -> deal_id AS deal_id, c.city -> c.city AS city
+        if (
+            isinstance(curr, exp.Alias)
+            and isinstance(curr.this, exp.Column)
+            and not ({k for k, v in curr.args.items() if k not in ("this", "alias", "comments") and v})
+        ):
+            al_node = curr.args.get("alias")
+            col_ident = curr.this.this
+            if isinstance(al_node, exp.Identifier) and isinstance(col_ident, exp.Identifier):
+                al_quoted = bool(al_node.args.get("quoted"))
+                col_quoted = bool(col_ident.args.get("quoted"))
+                al_name = str(al_node.this or "")
+                col_name = str(col_ident.this or "")
+                same_name = (al_name == col_name) if al_quoted else (al_name.lower() == col_name.lower())
+                if al_quoted == col_quoted and same_name:
+                    curr = curr.this
+                    continue
         # В T-SQL sqlglot оборачивает аргументы DATEDIFF/DATEADD в TimeStrToTime(x) -> CAST(x AS DATETIME2)
         if isinstance(curr, exp.TimeStrToTime) and curr.this is not None:
             curr = curr.this
