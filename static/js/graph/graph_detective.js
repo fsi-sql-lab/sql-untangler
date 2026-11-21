@@ -322,17 +322,35 @@ window.GraphDetective = {
     this._disableNativeAutocomplete(inp);
     if (inp.dataset.boundAuto !== "1") {
       inp.dataset.boundAuto = "1";
-      inp.addEventListener("focus", () => this.showSuggestionsDropdown());
+      inp.addEventListener("focus", () => {
+        if (this._suppressNextFocusPopup) {
+          this._suppressNextFocusPopup = false;
+          return;
+        }
+        this.showSuggestionsDropdown();
+      });
       inp.addEventListener("click", () => this.showSuggestionsDropdown());
       inp.addEventListener("input", () => this.showSuggestionsDropdown());
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") this.hideSuggestionsDropdown();
+      });
       inp.addEventListener("blur", () => {
-        setTimeout(() => this.hideSuggestionsDropdown(), 200);
+        setTimeout(() => this.hideSuggestionsDropdown(), 180);
       });
     }
     if (tblSel && tblSel.dataset.boundSync !== "1") {
       tblSel.dataset.boundSync = "1";
       tblSel.addEventListener("mousedown", () => {
+        this.hideSuggestionsDropdown();
         if (!tblSel.options.length || !tblSel.value) this.syncBarUI();
+      });
+    }
+    if (!this._outsideClickBound) {
+      this._outsideClickBound = true;
+      document.addEventListener("mousedown", (e) => {
+        if (!e.target.closest("#det-autocomplete-menu") && !e.target.closest("#graph-det-cond") && !e.target.closest("#graph-det-input")) {
+          this.hideSuggestionsDropdown();
+        }
       });
     }
   },
@@ -340,6 +358,12 @@ window.GraphDetective = {
   showSuggestionsDropdown() {
     const { modeSel, tblSel, inp, menu } = this._els();
     if (!tblSel || !modeSel || !inp || !menu) return;
+
+    const graphPane = document.getElementById("pane-graph");
+    if (!graphPane || !graphPane.classList.contains("active") || document.activeElement !== inp) {
+      menu.style.display = "none";
+      return;
+    }
 
     const nodes = (App.state && App.state.nodes) ? App.state.nodes : {};
     const activeTblId = tblSel.value || this.lockedTargetTable || Object.keys(nodes)[0];
@@ -399,6 +423,7 @@ window.GraphDetective = {
     const { inp } = this._els();
     if (inp) {
       inp.value = val;
+      this._suppressNextFocusPopup = true;
       inp.focus();
     }
     this.hideSuggestionsDropdown();
@@ -407,12 +432,13 @@ window.GraphDetective = {
   onModeChange() {
     const { inp } = this._els();
     if (inp) inp.value = "";
+    this.hideSuggestionsDropdown();
     this.syncBarUI();
-    this.showSuggestionsDropdown();
   },
 
   onTableChange() {
     const { tblSel, inp } = this._els();
+    this.hideSuggestionsDropdown();
     if (tblSel && tblSel.value) {
       this.lockedTargetTable = tblSel.value;
       App.selectedNodeId = tblSel.value;
@@ -420,7 +446,6 @@ window.GraphDetective = {
       GraphTab.render();
       InspectorTab.render();
       if (window.GraphCanvas) GraphCanvas.panToNode(tblSel.value);
-      this.showSuggestionsDropdown();
     }
   },
 

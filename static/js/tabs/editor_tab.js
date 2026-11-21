@@ -171,6 +171,10 @@ window.EditorTab = {
       ta.readOnly = this.isReadOnly;
       ta.style.cursor = this.isReadOnly ? "default" : "text";
     }
+    const mainPanel = document.getElementById("editor-main-panel");
+    if (mainPanel) {
+      mainPanel.classList.toggle("editor-readonly-mode", this.isReadOnly);
+    }
 
     const topDialectSel = document.getElementById("top-dialect-select");
     if (topDialectSel) {

@@ -341,8 +341,14 @@ class ProjectManager:
                 proj_meta = _read_json_safe(os.path.join(full_p, "project.json"), {})
                 reports_list = _read_json_safe(os.path.join(full_p, "reports.json"), [])
                 g_block = proj_meta.get("graph") if isinstance(proj_meta.get("graph"), dict) else {}
+                ui_block = proj_meta.get("ui_state") if isinstance(proj_meta.get("ui_state"), dict) else {}
                 q_cnt = len(g_block.get("queries") or {})
                 stg_cnt = len(g_block.get("staging_ddl") or {})
+                active_tab = (
+                                 self.current_ui_state.get("active_tab")
+                                 if child_rel == self.active_rel_path
+                                 else ui_block.get("active_tab")
+                             ) or "task"
 
                 items.append({
                     "rel_path": child_rel,
@@ -351,6 +357,7 @@ class ProjectManager:
                     "description": proj_meta.get("description") or "",
                     "dialect": proj_meta.get("dialect") or "postgres",
                     "updated_at": proj_meta.get("updated_at") or "",
+                    "active_tab": active_tab,
                     "queries_count": q_cnt,
                     "staging_count": stg_cnt,
                     "reports_count": len(reports_list) if isinstance(reports_list, list) else 0,

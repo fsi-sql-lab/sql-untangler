@@ -166,7 +166,7 @@ Object.assign(window.EditorTab, {
     if (!item) return "other";
     if (item.kind === "ddl" || item.kind === "create_table") return "ddl";
     if (item.kind === "insert") return "insert";
-    if (item.kind === "ctas" || item.kind === "query" || item.kind === "view") return "query";
+    if (item.kind === "mart" || item.kind === "ctas" || item.kind === "query" || item.kind === "view") return "query";
     return "other";
   },
 

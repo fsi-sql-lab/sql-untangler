@@ -1,8 +1,8 @@
 // Файл: static/js/core/project_sidebar.js
-// Каркас боковых панелей, сплиттеры, тулбар Заметки и автосохранение UI-контекста проекта:
+// Каркас боковых панелей, сплиттеры, компактный поповер Заметки в шапке (доступен на Вкладках 1, 2 и 3)
+// и автосохранение UI-контекста проекта:
 // - Левый сплиттер проектов ('<' скрыть влево / '>' раскрыть вправо)
 // - Правый сплиттер содержания ('>' скрыть вправо / '<' раскрыть влево)
-// - 3-й тулбар над SQL-редактором для заметки о проекте (сворачивается до 1 строки или раскрывается в textarea)
 // - Операции дерева проектов (CRUD, Drag&Drop, рендер) выделены в static/js/core/project_tree_ops.js.
 
 window.ProjectSidebar = {
@@ -10,7 +10,6 @@ window.ProjectSidebar = {
   width: parseInt(localStorage.getItem("sqlu_proj_sidebar_w") || "260", 10),
   outlineCollapsed: localStorage.getItem("sqlu_outline_collapsed") === "1",
   outlineWidth: parseInt(localStorage.getItem("sqlu_outline_w") || "380", 10),
-  noteExpanded: localStorage.getItem("sqlu_proj_note_expanded") === "1",
   searchFilter: "",
   expandedPaths: {},
   editingRelPath: null,
@@ -22,13 +21,15 @@ window.ProjectSidebar = {
     this.ensureDomStructure();
     this.applySidebarCollapseState();
     this.applyOutlineCollapseState();
-    this.applyNoteExpandedState();
     this.bindSplitterEvents();
 
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#top-project-switcher-wrap")) {
         const dd = document.getElementById("top-project-dropdown");
         if (dd) dd.style.display = "none";
+      }
+      if (!e.target.closest("#top-note-wrap")) {
+        this.closeNotePopover();
       }
     });
   },
@@ -47,6 +48,29 @@ window.ProjectSidebar = {
           <span id="top-project-name-lbl">Стартовый проект</span>
           <span style="opacity:0.7; font-size:10px;">▾</span>
         </button>
+        <div id="top-note-wrap" class="top-note-wrap">
+          <button type="button" id="top-note-btn" class="top-note-btn"
+                  onclick="ProjectSidebar.toggleNotePopover(event)"
+                  title="Заметка к проекту (доступна на всех вкладках)">
+            <span>📝</span>
+            <span class="top-note-dot"></span>
+          </button>
+          <div id="top-note-popover" class="top-note-popover" onclick="event.stopPropagation()">
+            <div class="card-head-row" style="padding-bottom:6px; border-bottom:1px solid var(--border);">
+              <strong style="font-size:12.5px; color:var(--purple);">📝 Заметка к проекту</strong>
+              <button type="button" class="btn-icon" onclick="ProjectSidebar.closeNotePopover()" title="Закрыть (Esc)">✖</button>
+            </div>
+            <textarea id="top-note-textarea"
+                      class="top-note-textarea"
+                      placeholder="Короткое описание задачи, гипотезы, контекст инцидента..."
+                      oninput="ProjectSidebar.onDescriptionInput(this.value)"
+                      onkeydown="if(event.key==='Escape'){ProjectSidebar.closeNotePopover();}"></textarea>
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span class="muted-note" style="font-size:11px;">Автосохранение в project.json</span>
+              <button type="button" class="btn-primary" style="padding:3px 10px; font-size:11.5px;" onclick="ProjectSidebar.closeNotePopover()">Готово</button>
+            </div>
+          </div>
+        </div>
         <span id="top-autosave-badge" class="top-autosave-badge" title="Все изменения автоматически сохраняются в папку saved/">
           ✓ Сохранено
         </span>
@@ -228,26 +252,47 @@ window.ProjectSidebar = {
     }
   },
 
-  toggleNoteExpanded() {
-    this.noteExpanded = !this.noteExpanded;
-    localStorage.setItem("sqlu_proj_note_expanded", this.noteExpanded ? "1" : "0");
-    this.applyNoteExpandedState();
+  toggleNotePopover(e) {
+    if (e) e.stopPropagation();
+    const pop = document.getElementById("top-note-popover");
+    if (!pop) return;
+    const dd = document.getElementById("top-project-dropdown");
+    if (dd) dd.style.display = "none";
+
+    const isOpening = pop.style.display !== "flex";
+    pop.style.display = isOpening ? "flex" : "none";
+    if (isOpening) {
+      const ta = document.getElementById("top-note-textarea");
+      const rawDesc = (App.state && App.state.active_project && App.state.active_project.description) || "";
+      if (ta) {
+        ta.value = rawDesc;
+        setTimeout(() => ta.focus(), 15);
+      }
+    }
   },
 
-  applyNoteExpandedState() {
-    const singleInp = document.getElementById("proj-desc-single-inp");
-    const multiInp = document.getElementById("proj-desc-multi-inp");
-    const btn = document.getElementById("proj-note-toggle-btn");
-    if (!singleInp || !multiInp || !btn) return;
+  closeNotePopover() {
+    const pop = document.getElementById("top-note-popover");
+    if (pop) pop.style.display = "none";
+  },
 
-    if (this.noteExpanded) {
-      singleInp.style.display = "none";
-      multiInp.style.display = "block";
-      btn.innerText = "▴ Свернуть в 1 стр.";
-    } else {
-      singleInp.style.display = "block";
-      multiInp.style.display = "none";
-      btn.innerText = "▾ Развернуть";
+  toggleNoteExpanded(e) {
+    this.toggleNotePopover(e);
+  },
+
+  _syncNoteUi(rawDesc) {
+    const clean = String(rawDesc || "");
+    const trimmed = clean.trim();
+    const btn = document.getElementById("top-note-btn");
+    if (btn) {
+      btn.classList.toggle("has-note", Boolean(trimmed));
+      btn.title = trimmed
+        ? `📝 Заметка к проекту:\n${trimmed.slice(0, 220)}${trimmed.length > 220 ? "..." : ""}`
+        : "📝 Добавить заметку к проекту (доступна на всех вкладках)";
+    }
+    const ta = document.getElementById("top-note-textarea");
+    if (ta && document.activeElement !== ta) {
+      ta.value = clean;
     }
   },
 
@@ -263,14 +308,7 @@ window.ProjectSidebar = {
   onDescriptionInput(val) {
     if (!App.state || !App.state.active_project) return;
     App.state.active_project.description = val;
-    const singleInp = document.getElementById("proj-desc-single-inp");
-    const multiInp = document.getElementById("proj-desc-multi-inp");
-    if (singleInp && document.activeElement !== singleInp) {
-      singleInp.value = String(val || "").replace(/\r?\n/g, " ↵ ");
-    }
-    if (multiInp && document.activeElement !== multiInp) {
-      multiInp.value = val || "";
-    }
+    this._syncNoteUi(val);
     this.scheduleUiStateSave();
   },
 
@@ -365,6 +403,7 @@ window.ProjectSidebar = {
       if (window.GraphDetective) {
         GraphDetective.clear(true);
       }
+      this.closeNotePopover();
 
       App.selectedNodeId = ui.selected_node_id || null;
       App.layoutDir = ui.layout_dir || state.layout_dir || "LR";

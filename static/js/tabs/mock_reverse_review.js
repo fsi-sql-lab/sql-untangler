@@ -985,7 +985,17 @@ Object.assign(window.MockGenModal, {
           : App.esc(this._lastOutlineInsertSql);
       contentHtml = `<pre class="sql-box" style="margin:0; flex:1; overflow:auto; font-size:12px;">${coloredIns}</pre>`;
     } else {
-      const ths = cols.map((c) => `<th>${App.esc(c)}</th>`).join("");
+      const colTypesMap = ex.column_types || {};
+      const ths = cols
+        .map((c) => {
+          const rawT = colTypesMap[c] || (App.getColumnType ? App.getColumnType(tLow, c) : "");
+          const shortT = App.formatShortType ? App.formatShortType(rawT) : rawT;
+          const typePill = shortT
+            ? ` <span class="col-type-badge" title="${App.esc(rawT)}">${App.esc(shortT)}</span>`
+            : "";
+          return `<th>${App.esc(c)}${typePill}</th>`;
+        })
+        .join("");
       const trs = rows
         .map((r, rIdx) => {
           const tds = cols

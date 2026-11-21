@@ -251,6 +251,12 @@ window.App = {
   },
 
   switchTab(tabId) {
+    if (window.GraphDetective && GraphDetective.hideSuggestionsDropdown) {
+      GraphDetective.hideSuggestionsDropdown();
+    }
+    if (window.ProjectSidebar && ProjectSidebar.closeNotePopover) {
+      ProjectSidebar.closeNotePopover();
+    }
     if ((tabId === "graph" || tabId === "diff") && window.EditorTab && !EditorTab.isReadOnly) {
       return this.showToast("🔒 Сначала нажмите «🧶 Применить и перейти к Графу ➔», чтобы зафиксировать скрипт.");
     }

@@ -216,20 +216,20 @@
     <div class="task-grid">
       <div class="panel-card" id="editor-main-panel">
         <div class="card-head-row" style="flex-wrap:wrap; gap:8px;">
-          <div style="display:flex; align-items:center; gap:8px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <h3>📝 SQL-редактор задачи</h3>
             <span id="editor-readonly-badge" class="badge-pill" style="display:none; background:var(--yellow-bg); color:var(--yellow); border-color:var(--yellow); font-weight:800;">
               🔒 Зафиксировано (Read-Only)
             </span>
-          </div>
-
-          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
             <button id="btn-edit-initial-sql"
                     style="display:none; border-color:var(--accent); color:var(--accent); font-weight:700;"
                     onclick="EditorTab.unlockAndResetGraph()"
                     title="Разблокировать редактор и сбросить все изменения на графе к начальному SQL">
               ✏️ Редактировать начальное условие
             </button>
+          </div>
+
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
             <button id="btn-clear-all-task"
                     class="btn-danger"
                     style="display:none;"
@@ -302,29 +302,6 @@
                   title="Подставить последовательность 1, 2, 3... во все активные курсоры">
             🔢 Заполнить 1..N
           </button>
-        </div>
-
-        <!-- 3-й тулбар: Заметка / Описание к активному проекту (сворачивается в 1 строку) -->
-        <div class="proj-note-toolbar" id="proj-note-toolbar">
-          <div class="proj-note-header-row">
-            <span class="proj-note-label" onclick="ProjectSidebar.toggleNoteExpanded()">📝 <b>Заметка:</b></span>
-            <input id="proj-desc-single-inp"
-                   class="proj-desc-single-inp"
-                   placeholder="Добавьте короткое описание или контекст задачи к этому проекту..."
-                   autocomplete="off"
-                   oninput="ProjectSidebar.onDescriptionInput(this.value)" />
-            <button type="button" class="btn-icon proj-note-toggle-btn" id="proj-note-toggle-btn"
-                    onclick="ProjectSidebar.toggleNoteExpanded()"
-                    title="Развернуть заметку в многострочное поле / свернуть в одну строку">
-              ▾ Развернуть
-            </button>
-          </div>
-          <textarea id="proj-desc-multi-inp"
-                    class="proj-desc-multi-inp"
-                    style="display:none;"
-                    rows="4"
-                    placeholder="Подробная заметка к проекту (контекст инцидента, гипотезы, ссылки на витрины)..."
-                    oninput="ProjectSidebar.onDescriptionInput(this.value)"></textarea>
         </div>
 
         <div class="code-editor-container" id="editor-wrap">

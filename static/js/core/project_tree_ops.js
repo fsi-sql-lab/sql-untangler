@@ -303,6 +303,17 @@ Object.assign(window.ProjectSidebar, {
     return (node.children || []).some((ch) => this._nodeMatchesFilter(ch));
   },
 
+  _getTabMiniMeta(tabId) {
+    const t = String(tabId || "task").toLowerCase();
+    if (t === "graph") {
+      return { icon: "🕸️", title: "Последняя вкладка: 2. Распутыватель (Граф)" };
+    }
+    if (t === "diff") {
+      return { icon: "⚖️", title: "Последняя вкладка: 3. Diff и Финал" };
+    }
+    return { icon: "📄", title: "Последняя вкладка: 1. Скрипт и содержание" };
+  },
+
   _renderTreeNodesHtml(nodes, depth = 0) {
     const activeRel = (App.state && App.state.active_project && App.state.active_project.rel_path) || "";
     const out = [];
@@ -313,6 +324,11 @@ Object.assign(window.ProjectSidebar, {
       const isExp = this.isNodeExpanded(n.rel_path);
       const isAct = n.rel_path === activeRel;
       const isEditing = this.editingRelPath === n.rel_path;
+      const activeDomTabBtn = isAct ? document.querySelector(".tab-btn.active") : null;
+      const resolvedTab = isAct && activeDomTabBtn
+        ? activeDomTabBtn.id.replace("tab-btn-", "")
+        : (n.active_tab || (n.ui_state && n.ui_state.active_tab) || "task");
+      const tabMeta = this._getTabMiniMeta(resolvedTab);
       const indentPx = depth * 14;
 
       const caretHtml = hasChildren
@@ -355,6 +371,7 @@ Object.assign(window.ProjectSidebar, {
             ${caretHtml}
             <span class="proj-folder-icon">${hasChildren ? "📂" : "📁"}</span>
             ${titleHtml}
+            <span class="proj-tab-icon" title="${App.esc(tabMeta.title)}">${tabMeta.icon}</span>
           </div>
 
           <div class="proj-tree-right">
@@ -409,13 +426,8 @@ Object.assign(window.ProjectSidebar, {
     }
 
     const rawDesc = activeProj.description || "";
-    const singleInp = document.getElementById("proj-desc-single-inp");
-    if (singleInp && document.activeElement !== singleInp) {
-      singleInp.value = rawDesc.replace(/\r?\n/g, " ↵ ");
-    }
-    const multiInp = document.getElementById("proj-desc-multi-inp");
-    if (multiInp && document.activeElement !== multiInp) {
-      multiInp.value = rawDesc;
+    if (this._syncNoteUi) {
+      this._syncNoteUi(rawDesc);
     }
 
     const host = document.getElementById("project-tree-host");

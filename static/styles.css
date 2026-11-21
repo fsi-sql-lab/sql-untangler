@@ -68,9 +68,37 @@ body {
 .badge-pill, .hint-pill, .chk-pill { font-size: 11.5px; padding: 3px 9px; border-radius: 99px; background: var(--bg-subtle); border: 1px solid var(--border); color: var(--text-muted); display: inline-flex; align-items: center; gap: 5px; }
 .badge-pill.badge-err { background: var(--red-bg); color: var(--red); border-color: var(--red); font-weight: 700; }
 
-.tabs-nav { display: flex; gap: 6px; }
-.tab-btn { background: transparent; color: var(--text-muted); border: 1px solid transparent; padding: 7px 13px; border-radius: 6px; font-weight: 700; font-size: 12.5px; cursor: pointer; }
-.tab-btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.tabs-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-subtle);
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+}
+.tab-btn {
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid transparent;
+  padding: 6px 14px;
+  border-radius: 7px;
+  font-weight: 700;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, box-shadow 0.14s;
+}
+.tab-btn:hover:not(:disabled):not(.active) {
+  background: var(--bg-panel);
+  color: var(--text-main);
+  border-color: var(--border);
+}
+.tab-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+  box-shadow: 0 2px 8px rgba(2, 132, 199, 0.30);
+}
 
 button { background: var(--bg-panel); color: var(--text-main); border: 1px solid var(--border); padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; }
 button:hover { border-color: var(--accent); }
@@ -1330,4 +1358,98 @@ button.btn-purple:disabled {
   background: var(--accent);
   color: #ffffff;
   transform: translateY(-1px);
+}
+
+/* Явное визуальное выделение режима Read-Only на Вкладке 1 */
+#editor-main-panel.editor-readonly-mode {
+  border: 2px solid var(--yellow);
+  box-shadow: 0 0 0 3px var(--yellow-bg), var(--shadow);
+}
+#editor-main-panel.editor-readonly-mode #editor-wrap {
+  border-color: var(--yellow);
+  box-shadow: inset 0 0 0 9999px rgba(250, 204, 21, 0.06);
+}
+#editor-main-panel.editor-readonly-mode .sql-line-numbers {
+  background: var(--yellow-bg);
+  border-right-color: var(--yellow);
+  color: var(--yellow);
+}
+
+/* Компактная кнопка заметки и поповер в шапке (доступна на Вкладках 1, 2 и 3) */
+.top-note-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.top-note-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.top-note-btn:hover,
+.top-note-btn.has-note {
+  border-color: var(--purple);
+  color: var(--purple);
+  background: var(--purple-bg);
+}
+.top-note-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--purple);
+  display: none;
+}
+.top-note-btn.has-note .top-note-dot {
+  display: inline-block;
+}
+.top-note-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 3300;
+  width: 390px;
+  max-width: 90vw;
+  background: var(--bg-panel);
+  border: 1.5px solid var(--purple);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  padding: 10px 12px;
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+.top-note-textarea {
+  width: 100%;
+  min-height: 110px;
+  max-height: 280px;
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  resize: vertical;
+  outline: none;
+}
+.top-note-textarea:focus {
+  border-color: var(--purple);
+  background: var(--bg-panel);
+}
+
+/* Мини-иконка последней активной вкладки в дереве проектов */
+.proj-tab-icon {
+  font-size: 11px;
+  opacity: 0.88;
+  flex-shrink: 0;
+  margin-left: 2px;
 }
