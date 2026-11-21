@@ -311,6 +311,63 @@ class TestJsAndApiContracts(unittest.TestCase):
         )
         self.assertEqual(len(unrolled_state["nodes"]), 105)
 
+    def test_08_bigint_js_safe_json_and_lang_toggle_button(self) -> None:
+        import server
+
+        sanitize_fn = getattr(server, "_sanitize_for_js_json", None)
+        self.assertIsNotNone(sanitize_fn, "В server.py должна быть функция _sanitize_for_js_json!")
+
+        exact_bigint = -4266524885998033821
+        exact_pos_bigint = 9007199254740993
+        safe_int = 42
+        high_prec_dec = Decimal("12345678901234567890.12345")
+
+        payload = {
+            "rows": [
+                {"id": exact_bigint, "pos_id": exact_pos_bigint, "small": safe_int, "flag": True, "dec": high_prec_dec}
+            ]
+        }
+        raw_json = json.dumps(sanitize_fn(payload), default=server._json_default, ensure_ascii=False)
+        decoded = json.loads(raw_json)
+        row = decoded["rows"][0]
+
+        self.assertEqual(row["id"], str(exact_bigint),
+                         "BIGINT > 2^53-1 должен уходить строкой без потери 3 младших знаков!")
+        self.assertEqual(row["pos_id"], str(exact_pos_bigint))
+        self.assertEqual(row["small"], 42)
+        self.assertIs(row["flag"], True)
+        self.assertEqual(row["dec"], "12345678901234567890.12345")
+
+        html_text = INDEX_HTML_PATH.read_text(encoding="utf-8")
+        self.assertIn('id="btn-lang-toggle"', html_text,
+                      "В static/index.html должна быть кнопка переключения языка #btn-lang-toggle")
+        self.assertIn("I18n.toggleLang()", html_text)
+
+    def test_09_unroll_conflicting_cte_names_preserves_distinct_logic(self) -> None:
+        from engine.core.graph_engine import SQLUntanglerEngine
+
+        sql_conflict = """
+        create table i (id int);
+        create table j (id int);
+        insert into i values (1), (2);
+        insert into j values (1), (-2);
+        create table x1 as (with z1 as (select * from i inner join j using (id)) select * from z1) with data;
+        create table x2 as (with z1 as (select * from i inner join j on j.id = -i.id) select * from z1) with data;
+        """
+        eng = SQLUntanglerEngine()
+        state_before = eng.sync_script_text(sql_conflict)
+        cnt_x1_before = state_before["execution"]["x1"]["count"]
+        cnt_x2_before = state_before["execution"]["x2"]["count"]
+        self.assertEqual(cnt_x1_before, 1)
+        self.assertEqual(cnt_x2_before, 1)
+
+        state_after = eng.unroll_all_ctes()
+        self.assertIn("z1", eng.queries)
+        self.assertIn("x2_z1", eng.queries, "Конфликтующий CTE z1 из x2 должен быть вынесен в отдельную таблицу x2_z1!")
+        self.assertNotEqual(eng.queries["x1"].strip(), eng.queries["x2"].strip())
+        self.assertIn("x2_z1", eng.queries["x2"].lower())
+        self.assertEqual(state_after["execution"]["x1"]["count"], cnt_x1_before)
+        self.assertEqual(state_after["execution"]["x2"]["count"], cnt_x2_before)
 
 if __name__ == "__main__":
     unittest.main()

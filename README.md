@@ -84,11 +84,17 @@ python server.py
 
 Проект покрыт набором из **460+ модульных и интеграционных автотестов**:
 
-```bash
 # Консольный запуск всех тестов:
 python run_tests.py
 
 # Или запуск интерактивного графического пульта тестирования в браузере:
 python run_tests_ui.py
 
-```
+---
+
+## Литература
+
+1. E. F. Codd (1970) — A Relational Model of Data for Large Shared Data Banks (вся алгебра переноса предикатов: $\sigma, \pi, \bowtie$).
+2. A. B. Kahn (1962) — Topological Sorting of Large Networks (наша скрутка Weave в секцию WITH).
+3. K. Sugiyama, S. Tagawa, M. Toda (1981) — Methods for Visual Understanding of Hierarchical System Structures (наша укладка Сугиямы, барицентр и фиктивные узлы).
+4. J. Cheney, L. Chiticariu, W.-C. Tan (2009) — Provenance in Databases: Why, How, and Where и A. Chapman, H. V. Jagadish (2009) — Why Not? (теоретический фундамент нашего Сыщика — Why / Why-Not Provenance).

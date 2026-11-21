@@ -1,7 +1,4 @@
--- ============================================================================
--- ДЕМО 01: ОХОТА ЗА ПРОПАВШИМ VIP-КЛИЕНТОМ (ЛОКАЛИЗАЦИЯ БАГА LEFT JOIN В WHERE)
--- ============================================================================
-
+-- === 1. Структура входных таблиц (CREATE TABLE) ===
 CREATE TABLE stg_clients (
     client_id integer,
     client_name varchar(100),
@@ -26,6 +23,7 @@ CREATE TABLE stg_promos (
     is_active integer
 );
 
+-- === 2. Тестовые данные (INSERT INTO) ===
 INSERT INTO stg_clients (client_id, client_name, email, segment, region, is_blocked)
 VALUES
     (101, 'Client_101_Alpha', 'alpha@corp.local', 'SMB', 'MSK', 0),
@@ -46,6 +44,7 @@ VALUES
     (2, 'CORP_PRO', 15, 1),
     (3, 'SPRING25', 25, 1);
 
+-- === Прочие блоки ===
 CREATE OR REPLACE TABLE mart_vip_report AS
 WITH cte_clean_clients AS (
       select c.client_id,

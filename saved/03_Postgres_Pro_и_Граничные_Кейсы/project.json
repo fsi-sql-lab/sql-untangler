@@ -1,8 +1,8 @@
 {
   "name": "03_Postgres_Pro_и_Граничные_Кейсы",
-  "description": "🐘 Спец-кейс для PostgreSQL (WITH RECURSIVE, CROSS JOIN LATERAL, ROW_NUMBER и интервальный SCD2 JOIN):\n1. Конкуренция в окне ROW_NUMBER(): запустите Сыщика (Режим №1) для таблицы top_emp_deals (или mart_edge_cases) с условием: best_deal_id = 9001 (или deal_id = 9001). Сыщик покажет, что сделку 9001 (150 000) вытеснила сделка-победитель 9002 (280 000) с rn = 1!\n2. Дубли из-за наложения дат в справочнике (SCD2): запустите Сыщика (Режим №2, Дубли по PK: emp_id) на mart_edge_cases ➔ он найдёт наложение интервалов valid_from..valid_to в tax_brackets для даты 2026-10-18.\n3. Раскрутка вложенного подзапроса FROM (SELECT ... FROM employees) AS e и сохранение CROSS JOIN LATERAL при форматировании.",
+  "description": "🐘 Спец-кейс для PostgreSQL (WITH RECURSIVE, CROSS JOIN LATERAL, ROW_NUMBER и интервальный cJOIN):\n1. Конкуренция в окне ROW_NUMBER(): запустите Сыщика (Режим №1) для таблицы top_emp_deals (или mart_edge_cases) с условием: best_deal_id = 9001 (или deal_id = 9001). Сыщик покажет, что сделку 9001 (150 000) вытеснила сделка-победитель 9002 (280 000) с rn = 1!\n2. Дубли из-за наложения дат в справочнике (SCD2): запустите Сыщика (Режим №2, Дубли по PK: emp_id) на mart_edge_cases ➔ он найдёт наложение интервалов valid_from..valid_to в tax_brackets для даты 2026-10-18.\n3. Раскрутка вложенного подзапроса FROM (SELECT ... FROM employees) AS e и сохранение CROSS JOIN LATERAL при форматировании.",
   "created_at": "2026-11-17 23:11:08",
-  "updated_at": "2026-11-19 09:39:19",
+  "updated_at": "2026-11-20 20:36:45",
   "dialect": "postgres",
   "fmt_config": {
     "preset": "river",
@@ -53,9 +53,9 @@
     "graph_history": []
   },
   "ui_state": {
-    "active_tab": "task",
-    "is_readonly": false,
-    "selected_node_id": "tax_brackets",
+    "active_tab": "graph",
+    "is_readonly": true,
+    "selected_node_id": "mart_edge_cases",
     "layout_dir": "LR",
     "layout_algo": "boxes",
     "edge_style": "orthogonal",

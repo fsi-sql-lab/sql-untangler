@@ -40,9 +40,10 @@ def _hot_reload_project_modules() -> Any:
             mod_name
             for mod_name in list(sys.modules.keys())
             if mod_name == "engine"
-            or mod_name.startswith("engine.")
-            or mod_name == "tests"
-            or mod_name.startswith("tests.")
+               or mod_name.startswith("engine.")
+               or mod_name == "tests"
+               or mod_name.startswith("tests.")
+               or mod_name == "server"
         ]
         for mod_name in stale_modules:
             sys.modules.pop(mod_name, None)

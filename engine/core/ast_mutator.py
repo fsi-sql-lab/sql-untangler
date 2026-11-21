@@ -495,6 +495,47 @@ class ASTMutatorMixin:
         return ordered
 
     @staticmethod
+    def _rename_table_refs_in_ast(
+            expr_node: exp.Expression, old_name: str, new_name: str
+    ) -> None:
+        """
+        Переименовывает ссылки на таблицу old_name -> new_name внутри AST.
+        Если у таблицы не было явного алиаса, но в этом же SELECT есть квалифицированные
+        колонки old_name.col, сохраняет явный алиас AS old_name, чтобы не сломать выражения.
+        """
+        old_low = old_name.lower()
+        for tbl in expr_node.find_all(exp.Table):
+            if tbl.db or getattr(tbl, "catalog", None):
+                continue
+            if (tbl.name or "").lower() != old_low:
+                continue
+            had_alias = bool(tbl.args.get("alias"))
+            tbl.set("this", exp.to_identifier(new_name))
+            if not had_alias:
+                parent_sel = tbl.find_ancestor(exp.Select)
+                if parent_sel is not None:
+                    uses_old_qual = any(
+                        (c.table or "").lower() == old_low
+                        for c in parent_sel.find_all(exp.Column)
+                    )
+                    if uses_old_qual:
+                        tbl.set("alias", exp.TableAlias(this=exp.to_identifier(old_name)))
+
+    @staticmethod
+    def _alloc_unique_cte_table_name(
+            owner_prefix: str, base_name: str, occupied: Set[str]
+    ) -> str:
+        clean_owner = owner_prefix.split(".")[-1].lower()
+        cand = f"{clean_owner}_{base_name.lower()}"
+        if cand not in occupied:
+            return cand
+        seq = 2
+        while f"{cand}_{seq}" in occupied:
+            seq += 1
+        return f"{cand}_{seq}"
+
+
+    @staticmethod
     def _is_trivial_unrolled_union_branch(
         b_sel: exp.Select, existing_cte_names: Set[str], expected_prefix: str = ""
     ) -> bool:
@@ -643,6 +684,7 @@ class ASTMutatorMixin:
         self.last_action_log = f"🔀 {len(branches)} ветки UNION в '{node_id}' вынесены в отдельные управляемые CTE на графе!"
         return self.build_graph_state()
 
+
     def unroll_cte(self, owner_table: str, cte_name: str, record_undo: bool = True) -> Dict[str, Any]:
         ensure_engine_format_ast_cached(self)
         snap = self._take_snapshot() if record_undo else None
@@ -672,18 +714,58 @@ class ASTMutatorMixin:
                         queue.append(ref_t)
 
         unroll_set = set(to_unroll)
-        for u_name in reversed(to_unroll):
-            self.queries[u_name] = self._format_ast(by_name[u_name].this)
+        renamed_map: Dict[str, str] = {}
+        unrolled_sql_by_name: Dict[str, str] = {}
 
+        for u_name in reversed(to_unroll):
+            body_ast = by_name[u_name].this.copy()
+            for old_n, new_n in renamed_map.items():
+                self._rename_table_refs_in_ast(body_ast, old_n, new_n)
+            fmt_sql = self._format_ast(body_ast)
+
+            existing_sql = self.queries.get(u_name)
+            if existing_sql is not None and existing_sql.strip() != fmt_sql.strip():
+                occupied = set(self.queries.keys()) | set(by_name.keys())
+                target_name = self._alloc_unique_cte_table_name(ok, u_name, occupied)
+                renamed_map[u_name] = target_name
+            else:
+                target_name = u_name
+
+            self.queries[target_name] = fmt_sql
+            unrolled_sql_by_name[target_name] = fmt_sql
+
+        # Обновляем саму таблицу-владельца ok
+        rem_owner = [c for c in wc.expressions if c.alias_or_name.lower() not in unroll_set]
+        if rem_owner:
+            wc.set("expressions", self._topological_sort_ctes(rem_owner))
+        else:
+            ast.set("with_", None)
+            ast.set("with", None)
+        for old_n, new_n in renamed_map.items():
+            self._rename_table_refs_in_ast(ast, old_n, new_n)
+        self.queries[ok] = self._format_ast(ast)
+
+        # Из других владельцев убираем только те CTE, чьё имя не конфликтовало И чей SQL 1-в-1 совпадает
         for q_owner in list(self.queries.keys()):
-            if q_owner in unroll_set:
+            if q_owner == ok or q_owner in unrolled_sql_by_name:
                 continue
             q_ast = sqlglot.parse_one(self.queries[q_owner], read=self.dialect)
             q_wc = q_ast.args.get("with_") or q_ast.args.get("with")
             if not q_wc:
                 continue
-            rem = [c for c in q_wc.expressions if c.alias_or_name.lower() not in unroll_set]
-            if len(rem) != len(q_wc.expressions):
+            rem = []
+            removed_any = False
+            for c in q_wc.expressions:
+                c_low = c.alias_or_name.lower()
+                if (
+                        c_low in unroll_set
+                        and c_low not in renamed_map
+                        and self._format_ast(c.this).strip() == unrolled_sql_by_name.get(c_low, "").strip()
+                ):
+                    removed_any = True
+                else:
+                    rem.append(c)
+            if removed_any:
                 if rem:
                     q_wc.set("expressions", self._topological_sort_ctes(rem))
                 else:
@@ -692,24 +774,27 @@ class ASTMutatorMixin:
                 self.queries[q_owner] = self._format_ast(q_ast)
 
         for u_name in unroll_set:
+            dst_name = renamed_map.get(u_name, u_name)
             old_prefix = f"{ok}::cte::{u_name}|"
             for k in list(self.pred_lineage.keys()):
                 if k.startswith(old_prefix):
-                    self.pred_lineage[f"{u_name}|{k[len(old_prefix):]}"] = self.pred_lineage.pop(k)
+                    self.pred_lineage[f"{dst_name}|{k[len(old_prefix):]}"] = self.pred_lineage.pop(k)
 
+        disp_names = [renamed_map.get(u, u) for u in to_unroll]
         if snap:
-            self._record_graph_action(f"Вынесен CTE '{', '.join(to_unroll)}' в отдельную таблицу", snap)
-        self.last_action_log = f"📤 CTE '{', '.join(to_unroll)}' вынесен в отдельную таблицу."
+            self._record_graph_action(f"Вынесен CTE '{', '.join(disp_names)}' в отдельную таблицу", snap)
+        self.last_action_log = f"📤 CTE '{', '.join(disp_names)}' вынесен в отдельную таблицу."
         return self.build_graph_state() if record_undo else {}
 
+
     def fold_table_into_cte(
-        self,
-        child_table: str,
-        parent_table: str,
-        record_undo: bool = True,
-        _parsed_cache: Optional[Dict[str, exp.Expression]] = None,
-        _defer_format: bool = False,
-        _target_parents: Optional[List[str]] = None,
+            self,
+            child_table: str,
+            parent_table: str,
+            record_undo: bool = True,
+            _parsed_cache: Optional[Dict[str, exp.Expression]] = None,
+            _defer_format: bool = False,
+            _target_parents: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         ensure_engine_format_ast_cached(self)
         snap = self._take_snapshot() if record_undo else None
@@ -761,14 +846,36 @@ class ASTMutatorMixin:
             p_ast.set("with_", None)
             p_ast.set("with", None)
 
+            old_cte_sql_by_name = {
+                ec.alias_or_name.lower(): ec.this.sql(self.dialect) for ec in old_ctes
+            }
+            occupied_names = set(old_cte_sql_by_name.keys()) | {ck}
+            child_renamed: Dict[str, str] = {}
+
             collected_ctes: List[exp.CTE] = []
             c_w = c_ast.args.get("with_") or c_ast.args.get("with")
             if c_w:
                 is_rec = is_rec or bool(c_w.args.get("recursive"))
                 for sc in c_w.expressions:
-                    collected_ctes.append(sc.copy())
+                    sc_copy = sc.copy()
+                    for old_n, new_n in child_renamed.items():
+                        self._rename_table_refs_in_ast(sc_copy.this, old_n, new_n)
+                    sc_low = sc_copy.alias_or_name.lower()
+                    if (
+                            sc_low in old_cte_sql_by_name
+                            and sc_copy.this.sql(self.dialect) != old_cte_sql_by_name[sc_low]
+                    ):
+                        new_sc_name = self._alloc_unique_cte_table_name(ck, sc_low, occupied_names)
+                        occupied_names.add(new_sc_name)
+                        child_renamed[sc_low] = new_sc_name
+                        sc_copy.set("alias", exp.TableAlias(this=exp.to_identifier(new_sc_name)))
+                    else:
+                        occupied_names.add(sc_low)
+                    collected_ctes.append(sc_copy)
                 c_ast.set("with_", None)
                 c_ast.set("with", None)
+                for old_n, new_n in child_renamed.items():
+                    self._rename_table_refs_in_ast(c_ast, old_n, new_n)
 
             p_ast = p_ast.with_(ck, as_=c_ast, copy=False)
             new_cte_node = (p_ast.args.get("with_") or p_ast.args.get("with")).expressions[0]
@@ -876,6 +983,7 @@ class ASTMutatorMixin:
 
         new_cte_tables: Dict[str, str] = {}
         owners_modified: Set[str] = set()
+        occupied_names: Set[str] = set(self.queries.keys())
 
         for owner in list(parsed_owners.keys()):
             ast = parsed_owners[owner]
@@ -884,18 +992,39 @@ class ASTMutatorMixin:
                 continue
 
             sorted_ctes = self._topological_sort_ctes(list(wc.expressions))
+            owner_renamed: Dict[str, str] = {}
+
             for cte in sorted_ctes:
                 u_name = cte.alias_or_name.lower()
-                if u_name not in new_cte_tables and u_name not in self.queries:
-                    new_cte_tables[u_name] = self._format_ast(cte.this)
+                cte_body = cte.this.copy()
+                for old_n, new_n in owner_renamed.items():
+                    self._rename_table_refs_in_ast(cte_body, old_n, new_n)
+                fmt_sql = self._format_ast(cte_body)
+
+                existing_sql = new_cte_tables.get(u_name) or self.queries.get(u_name)
+                if existing_sql is None:
+                    target_name = u_name
+                    new_cte_tables[target_name] = fmt_sql
+                    occupied_names.add(target_name)
+                elif existing_sql.strip() == fmt_sql.strip():
+                    # Полностью идентичный CTE из другой витрины — переиспользуем общую таблицу
+                    target_name = u_name
+                else:
+                    # Разные определения CTE с одинаковым именем — выносим под уникальным именем
+                    target_name = self._alloc_unique_cte_table_name(owner, u_name, occupied_names)
+                    new_cte_tables[target_name] = fmt_sql
+                    occupied_names.add(target_name)
+                    owner_renamed[u_name] = target_name
 
                 old_prefix = f"{owner}::cte::{u_name}|"
                 for k in list(self.pred_lineage.keys()):
                     if k.startswith(old_prefix):
-                        self.pred_lineage[f"{u_name}|{k[len(old_prefix):]}"] = self.pred_lineage.pop(k)
+                        self.pred_lineage[f"{target_name}|{k[len(old_prefix):]}"] = self.pred_lineage.pop(k)
 
             ast.set("with_", None)
             ast.set("with", None)
+            for old_n, new_n in owner_renamed.items():
+                self._rename_table_refs_in_ast(ast, old_n, new_n)
             owners_modified.add(owner)
 
         if new_cte_tables or owners_modified:

@@ -144,8 +144,37 @@ PROJECT_MANAGER.ensure_initialized(ENGINE)
 DETECTIVE = SQLDetectiveEngine(ENGINE)
 
 
+JS_MAX_SAFE_INT = (1 << 53) - 1  # 9007199254740991
+
+
+def _sanitize_for_js_json(obj: Any) -> Any:
+    """
+    Защищает 64-битные целые числа (BIGINT > 2^53-1) и высокоточные Decimal
+    от потери младших разрядов при JSON.parse() в браузере.
+    """
+    if isinstance(obj, bool):
+        return obj
+    if isinstance(obj, int):
+        if obj > JS_MAX_SAFE_INT or obj < -JS_MAX_SAFE_INT:
+            return str(obj)
+        return obj
+    if isinstance(obj, Decimal):
+        if len(obj.as_tuple().digits) > 15 or abs(obj) > JS_MAX_SAFE_INT:
+            return format(obj, "f")
+        return float(obj)
+    if isinstance(obj, dict):
+        return {k: _sanitize_for_js_json(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_for_js_json(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_sanitize_for_js_json(v) for v in obj]
+    return obj
+
+
 def _json_default(obj: Any) -> Any:
     if isinstance(obj, Decimal):
+        if len(obj.as_tuple().digits) > 15 or abs(obj) > JS_MAX_SAFE_INT:
+            return format(obj, "f")
         return float(obj)
     if isinstance(obj, (date, datetime)):
         return obj.isoformat()
@@ -159,7 +188,8 @@ class UntanglerRequestHandler(BaseHTTPRequestHandler):
         pass
 
     def _send_json(self, data: Dict[str, Any], status: int = 200) -> None:
-        raw = json.dumps(data, ensure_ascii=False, default=_json_default).replace("\\r\\n", "\\n")
+        safe_data = _sanitize_for_js_json(data)
+        raw = json.dumps(safe_data, ensure_ascii=False, default=_json_default).replace("\\r\\n", "\\n")
         body = raw.encode("utf-8")
         try:
             self.send_response(status)
