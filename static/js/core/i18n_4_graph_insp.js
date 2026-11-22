@@ -304,4 +304,15 @@ window.I18nRegistry.registerPhrases([
   ["🧪 Условие скопировано на стейджинг", "🧪 Condition copied to staging", "🧪 条件已复制至源表"],
   ["уже присутствует в", "is already present in", "已存在于"],
   ["— дубликат не добавлен.", "— duplicate skipped.", "— 已跳过重复条件。"],
+
+  // --- Quick Fix поповер в 2 клика ---
+  ["💡 Диагноз Сыщика", "💡 Detective Diagnosis", "💡 数据侦探诊断"],
+  ["💡 Автоаудит (Линтер)", "💡 Auto-Audit (Linter)", "💡 自动审计（Linter）"],
+  ["🧲 Перенести фильтр в ON LEFT JOIN", "🧲 Move filter to LEFT JOIN ON", "🧲 将过滤条件移至 LEFT JOIN ON"],
+  ["🛡️ Добавить IS NOT NULL в подзапрос", "🛡️ Add IS NOT NULL to subquery", "🛡️ 为子查询添加 IS NOT NULL 保护"],
+  ["✂️ Развернуть * в явные колонки", "✂️ Expand * to explicit columns", "✂️ 将 * 展开为显式列名"],
+  ["📊 Открыть данные таблицы-виновника", "📊 Open culprit table data", "📊 打开问题源表数据"],
+  ["✏️ Перейти к SQL узла", "✏️ Go to node SQL", "✏️ 跳转至节点 SQL"],
+  ["Нажмите, чтобы увидеть диагноз и действия (Quick Fix)", "Click to view diagnosis & Quick Fix actions", "点击查看诊断与快速修复选项 (Quick Fix)"],
+  ["Нажмите, чтобы увидеть описание риска и действия", "Click to view risk details & actions", "点击查看风险说明与操作"],
 ]);

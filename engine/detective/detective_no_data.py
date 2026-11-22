@@ -9,6 +9,7 @@
 - Вывод фактических значений полей погибшей строки рядом с виновным WHERE (включая явную диагностику ловушки NULL).
 - Двусторонний рекурсивный «Прыжок по ключу связки (Bidirectional Join Key Pivot)» с поддержкой выражений
   (CASE WHEN / COALESCE / функций) в условии JOIN ON!
+- Заполнение структурированных метаданных culprit_details для поповера Quick Fix (в 2 клика).
 """
 
 from decimal import Decimal
@@ -16,6 +17,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import sqlglot
 from sqlglot import exp
 
+from engine.analysis.query_linter import _check_subquery_has_null
 from engine.core.dialect_adapter import to_duckdb_sql
 from engine.core.predicate_rules import (
     build_projection_maps,
@@ -144,6 +146,7 @@ class DetectiveNoDataMixin:
         node_badges: Dict[str, Dict[str, Any]] = {}
         culprit_preds: List[str] = []
         culprit_joins: List[str] = []
+        culprit_details: Dict[str, Dict[str, Any]] = {}
         row_counts: Dict[str, int] = {}
         drop_events: List[Tuple[str, str]] = []
         partial_events: List[Tuple[str, str]] = []
@@ -196,6 +199,12 @@ class DetectiveNoDataMixin:
                 stg_reason, stg_k_preds = self._check_staging_filter_killer(con, nid, adapted_cond)
                 if stg_k_preds:
                     culprit_preds.extend(stg_k_preds)
+                    for skp in stg_k_preds:
+                        culprit_details[skp] = {
+                            "reason": stg_reason,
+                            "kind": "staging_filter",
+                            "culprit_table": nid,
+                        }
                     node_badges[nid] = {
                         "status": "dropped_here",
                         "badge": "🔴 ОТСЕЧЕНО В СТЕЙДЖИНГЕ (0 стр.)",
@@ -214,7 +223,11 @@ class DetectiveNoDataMixin:
                 is_union_node = (n.get("union_branches") or 0) > 1
                 if n["node_type"] != "staging" and not has_group and not is_union_node and max_parent_cnt > cnt:
                     reason, k_preds, k_joins, _ = self._find_exact_killer_independent(
-                        con, n, adapted_cond, is_partial_loss=True
+                        con,
+                        n,
+                        adapted_cond,
+                        is_partial_loss=True,
+                        culprit_details_out=culprit_details,
                     )
                     if k_preds or k_joins:
                         culprit_preds.extend(k_preds)
@@ -254,7 +267,11 @@ class DetectiveNoDataMixin:
                 was_alive = (max_parent_cnt > 0) or (born_in_this_node and raw_parent_total > 0)
                 if was_alive and n["node_type"] != "staging":
                     reason, k_preds, k_joins, from_was_empty = self._find_exact_killer_independent(
-                        con, n, adapted_cond, is_partial_loss=False
+                        con,
+                        n,
+                        adapted_cond,
+                        is_partial_loss=False,
+                        culprit_details_out=culprit_details,
                     )
                     if from_was_empty and not k_preds and not k_joins and not born_in_this_node:
                         node_badges[nid] = {
@@ -289,6 +306,7 @@ class DetectiveNoDataMixin:
                             node_badges,
                             culprit_preds,
                             culprit_joins,
+                            culprit_details=culprit_details,
                             depth=depth,
                         )
                         if pivot_note:
@@ -355,6 +373,7 @@ class DetectiveNoDataMixin:
             "node_badges": node_badges,
             "culprit_preds": culprit_preds,
             "culprit_joins": culprit_joins,
+            "culprit_details": culprit_details,
         }
 
     def _try_join_key_pivot(
@@ -368,6 +387,7 @@ class DetectiveNoDataMixin:
         node_badges: Dict[str, Dict[str, Any]],
         culprit_preds: List[str],
         culprit_joins: List[str],
+        culprit_details: Optional[Dict[str, Dict[str, Any]]] = None,
         depth: int = 0,
     ) -> Optional[str]:
         """
@@ -398,7 +418,7 @@ class DetectiveNoDataMixin:
         if right_nid not in nodes:
             return None
 
-        # Пункт 1.4: Собираем верхнеуровневые равенства из ON (не заходя внутрь CASE WHEN):
+        # Собираем верхнеуровневые равенства из ON (не заходя внутрь CASE WHEN):
         # кортеж: (left_expr, right_col_name, right_col_expr, left_label, left_col_name_if_simple)
         pivots: List[Tuple[exp.Expression, str, exp.Column, str, str]] = []
         for top_pred in split_and(target_j.args.get("on")):
@@ -485,7 +505,7 @@ class DetectiveNoDataMixin:
                 exp.alias_(l_e.copy(), f"__piv_{i}")
                 for i, (l_e, _, _, _, _) in enumerate(pivots)
             ]
-            # Пункт 1.3: Сначала ищем именно ту строку левой таблицы, которая НЕ сджойнилась с target_j
+            # Сначала ищем именно ту строку левой таблицы, которая НЕ сджойнилась с target_j
             probe_unmatched = probe_left_sel.copy()
             j_left_check = target_j.copy()
             j_left_check.set("side", "LEFT")
@@ -564,6 +584,13 @@ class DetectiveNoDataMixin:
                 "badge": "⚪ Не сджойнилось (ключ NULL)",
                 "detail": f"Из '{provider_title}' пришёл [{null_str}] — сравнение с NULL в ON всегда ложно.",
             }
+            if culprit_details is not None:
+                j_key = f"{failed_nid}|JOIN_{failed_join_idx}"
+                culprit_details[j_key] = {
+                    "reason": f"Поле связки [{null_str}] в «{provider_title}» равно NULL — INNER JOIN с «{missing_title}» отсекает строку.",
+                    "kind": "join_null_key",
+                    "culprit_table": provider_nid if provider_nid in nodes else missing_nid,
+                }
             return (
                 f" ➔ 🔗 Причина в «{provider_title}»: поле связки [{null_str}] "
                 f"(пустой ключ NULL не соединяется с «{missing_title}»)"
@@ -622,6 +649,15 @@ class DetectiveNoDataMixin:
         for cj in sub_res.get("culprit_joins") or []:
             if cj not in culprit_joins:
                 culprit_joins.append(cj)
+        if culprit_details is not None:
+            for ck, cv in (sub_res.get("culprit_details") or {}).items():
+                culprit_details.setdefault(ck, cv)
+            j_key = f"{failed_nid}|JOIN_{failed_join_idx}"
+            culprit_details[j_key] = {
+                "reason": f"В «{missing_title}» нет пары для ключа [{pivoted_cond_str}] из «{provider_title}».",
+                "kind": "join_no_match",
+                "culprit_table": missing_nid,
+            }
 
         return (
             f" ➔ 🔗 Прыжок по ключу из «{provider_title}» [{provider_kv_str}] "
@@ -637,7 +673,7 @@ class DetectiveNoDataMixin:
         where_pred: exp.Expression,
     ) -> str:
         """
-        Пункт 1.2: Извлекает из входной выборки узла (до срабатывания WHERE) фактические значения колонок,
+        Извлекает из входной выборки узла (до срабатывания WHERE) фактические значения колонок,
         участвующих в убившем предикате where_pred.
         Если значение равно NULL, добавляет явное предупреждение про UNKNOWN/FALSE.
         """
@@ -796,10 +832,18 @@ class DetectiveNoDataMixin:
         node: Dict[str, Any],
         clean_cond: exp.Expression,
         is_partial_loss: bool = False,
+        culprit_details_out: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Tuple[str, List[str], List[str], bool]:
         nid = node["node_id"]
         owner, sub_cte = self.eng.parse_node_id(nid)
         _, raw_sel = self.eng.get_select_node(owner, sub_cte)
+
+        alias_map = extract_alias_map(raw_sel)
+        left_join_aliases: Dict[str, int] = {
+            al: meta["join_idx"]
+            for al, meta in alias_map.items()
+            if meta.get("join_kind") == "LEFT"
+        }
 
         inner_cond = self._map_cond_to_select_scope(clean_cond, raw_sel, con)
         can_eval_pre_group = inner_cond is not None
@@ -838,7 +882,7 @@ class DetectiveNoDataMixin:
             except Exception:
                 return None
 
-        # Пункт 1.3: Ослабляем до FULL JOIN только INNER / RIGHT JOIN (НЕ трогаем чистый LEFT JOIN,
+        # Ослабляем до FULL JOIN только INNER / RIGHT JOIN (НЕ трогаем чистый LEFT JOIN,
         # так как LEFT JOIN сохраняет все строки левой таблицы и не может их отсечь!).
         all_full_sel = base_sel.copy()
         for jn in all_full_sel.args.get("joins") or []:
@@ -882,6 +926,7 @@ class DetectiveNoDataMixin:
         # Шаг 1: Проверяем только отсекающие JOIN (исключая чистый LEFT JOIN!)
         partial_join_notes: List[str] = []
         partial_join_keys: List[str] = []
+        partial_join_tables: Dict[str, str] = {}
         if can_eval_pre_group and cnt_after_joins < cnt_all_full:
             for j_idx, j_ast in enumerate(base_sel.args.get("joins") or []):
                 j_info = node["joins"][j_idx]
@@ -898,12 +943,20 @@ class DetectiveNoDataMixin:
                         k_joins.append(j_key)
                         if j_info.get("alias"):
                             failed_join_aliases.add(j_info["alias"].lower())
-                        reasons.append(
+                        j_reason_txt = (
                             f"Отсечено на {j_info['join_type']} {j_info['table']} (нет совпадения по ON)"
                         )
+                        reasons.append(j_reason_txt)
+                        if culprit_details_out is not None:
+                            culprit_details_out[j_key] = {
+                                "reason": j_reason_txt,
+                                "kind": "join_no_match",
+                                "culprit_table": j_info["table"],
+                            }
                     else:
                         dropped_on_j = c_relax - cnt_after_joins
                         partial_join_keys.append(j_key)
+                        partial_join_tables[j_key] = j_info["table"]
                         partial_join_notes.append(
                             f"на {j_info['join_type']} {j_info['table']} отсечено {dropped_on_j} из {cnt_all_full} стр. "
                             f"(прошло в WHERE: {cnt_after_joins} стр.)"
@@ -938,7 +991,8 @@ class DetectiveNoDataMixin:
                 except Exception:
                     cnt_p = None
             if cnt_p is not None and cnt_p < baseline_for_where:
-                k_preds.append(f"{nid}|WHERE|{idx}")
+                p_key = f"{nid}|WHERE|{idx}"
+                k_preds.append(p_key)
                 val_note = self._format_killed_row_values_for_where(
                     con,
                     raw_sel,
@@ -951,7 +1005,44 @@ class DetectiveNoDataMixin:
                     or explain_subquery_filter_loss(self, con, raw_sel, p, inner_cond)
                     or ""
                 )
-                reasons.append(f"Отсечено условием WHERE [{p_sql}]{val_note}{extra_detail}")
+                p_reason_txt = f"Отсечено условием WHERE [{p_sql}]{val_note}{extra_detail}"
+                reasons.append(p_reason_txt)
+
+                if culprit_details_out is not None:
+                    d_entry: Dict[str, Any] = {
+                        "reason": p_reason_txt,
+                        "kind": "where_filter",
+                        "culprit_table": nid,
+                    }
+                    if len(p_refs) == 1:
+                        only_al = next(iter(p_refs))
+                        if only_al in left_join_aliases:
+                            has_null_guard = any(
+                                isinstance(sub, (exp.Is, exp.Coalesce, exp.If, exp.Or))
+                                for sub in p.walk()
+                            )
+                            if not has_null_guard:
+                                d_entry["fix_kind"] = "move_to_left_join_on"
+                                d_entry["fix_target"] = f"{nid}|JOIN_{left_join_aliases[only_al]}"
+                                d_entry["culprit_table"] = alias_map[only_al]["table"]
+                    if "fix_kind" not in d_entry:
+                        for not_n in p.find_all(exp.Not):
+                            if isinstance(not_n.this, exp.In):
+                                sq = not_n.this.args.get("query")
+                                inner_q = sq.this if isinstance(sq, exp.Subquery) else sq
+                                sub_sels: List[exp.Select] = []
+                                if isinstance(inner_q, exp.Select):
+                                    sub_sels = [inner_q]
+                                elif isinstance(inner_q, exp.Union):
+                                    sub_sels = [
+                                        s for s in inner_q.find_all(exp.Select)
+                                        if s.parent is None or isinstance(s.parent, (exp.Union, exp.Subquery))
+                                    ]
+                                if sub_sels and any(_check_subquery_has_null(con, s) for s in sub_sels):
+                                    d_entry["fix_kind"] = "add_not_in_not_null"
+                                    d_entry["fix_target"] = p_key
+                                    break
+                    culprit_details_out[p_key] = d_entry
 
         if partial_join_notes:
             if k_preds:
@@ -962,6 +1053,13 @@ class DetectiveNoDataMixin:
             else:
                 k_joins.extend(partial_join_keys)
                 reasons.extend(partial_join_notes)
+                if culprit_details_out is not None:
+                    for pj_key, pj_note in zip(partial_join_keys, partial_join_notes):
+                        culprit_details_out[pj_key] = {
+                            "reason": pj_note,
+                            "kind": "join_no_match",
+                            "culprit_table": partial_join_tables.get(pj_key, nid),
+                        }
 
         # Шаг 3: Проверяем HAVING
         if not k_preds and not k_joins:
@@ -971,8 +1069,16 @@ class DetectiveNoDataMixin:
                 hp_sql = hp.sql(self.dialect)
                 if f"{nid}|HAVING|{hp_sql}" in self.eng.disabled_preds:
                     continue
-                k_preds.append(f"{nid}|HAVING|{idx}")
-                reasons.append(f"Отсечено условием HAVING [{hp_sql}] после GROUP BY")
+                h_key = f"{nid}|HAVING|{idx}"
+                k_preds.append(h_key)
+                h_reason_txt = f"Отсечено условием HAVING [{hp_sql}] после GROUP BY"
+                reasons.append(h_reason_txt)
+                if culprit_details_out is not None:
+                    culprit_details_out[h_key] = {
+                        "reason": h_reason_txt,
+                        "kind": "having_filter",
+                        "culprit_table": nid,
+                    }
 
         # Шаг 4: Проверяем LIMIT / FETCH / OFFSET, DISTINCT, GROUP BY и формулы SELECT
         if not k_preds and not k_joins:

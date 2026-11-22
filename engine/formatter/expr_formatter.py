@@ -232,6 +232,20 @@ class SqlExprFormatterMixin:
                 sub_s = self._format_subquery_block(q_node.this, col_offset + 4)
                 return f"{left_s} {self._kw('not in')} {sub_s}"
 
+        if (
+                isinstance(expr, exp.Not)
+                and isinstance(expr.this, exp.Is)
+                and isinstance(expr.this.expression, exp.Null)
+                and not any(
+            v for k, v in expr.this.args.items() if k not in ("this", "expression", "comments")
+        )
+        ):
+            inner_target = expr.this.this
+            left_s = self._format_expr(inner_target, col_offset)
+            if isinstance(inner_target, (exp.And, exp.Or, exp.Not)):
+                left_s = f"({left_s})"
+            return f"{left_s} {self._kw('is not null')}"
+
         if isinstance(expr, exp.Binary):
             if any(isinstance(sub, exp.Subquery) for sub in expr.walk()):
                 op_map = {

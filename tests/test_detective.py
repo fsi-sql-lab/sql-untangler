@@ -326,6 +326,80 @@ class TestDetective(unittest.TestCase):
         self.assertIn("d.status <> 'CANCELLED'", res_stat["verdict"])
         self.assertIn("🎯 (прямое влияние на фокус-поле)", res_stat["verdict"])
 
+    def test_quick_fix_not_in_null_trap_left_join_and_ui_contract(self) -> None:
+        """
+        Проверка Задачи 2 (Quick Fix в два клика):
+        1) NOT IN с NULL в подзапросе: автоаудит и Сыщик выставляют fix_kind='add_not_in_not_null';
+           вызов fix_not_in_null_trap добавляет IS NOT NULL, восстанавливает строки в DuckDB,
+           блокирует повторное добавление и чисто откатывается через Undo.
+        2) LEFT JOIN, убитый фильтром в WHERE: Сыщик и автоаудит выставляют fix_kind='move_to_left_join_on'
+           и перенос через move_predicate восстанавливает NULL-строку.
+        3) Неоднозначная причина (INNER JOIN fan-out / без пары): НЕ предлагает автофикс (нет fix_kind),
+           но заполняет culprit_table для навигации к данным.
+        4) Контракт фронтенда: кликабельные бейджи открывают поповер openQuickFixPopover (без тихой правки SQL).
+        """
+        from pathlib import Path
+
+        # 1. NOT IN NULL trap + Quick Fix + Undo
+        not_in_sql = """
+        CREATE TABLE orders (id INT, promo_id INT);
+        INSERT INTO orders VALUES (1, 10), (2, 20);
+        CREATE TABLE promos (id INT, is_active INT);
+        INSERT INTO promos VALUES (10, 1);
+        CREATE TABLE bad_list (id INT);
+        INSERT INTO bad_list VALUES (999), (NULL);
+
+        SELECT o.id, p.is_active
+        FROM orders AS o
+        LEFT JOIN promos AS p ON o.promo_id = p.id
+        WHERE p.is_active = 1
+          AND o.id NOT IN (SELECT b.id FROM bad_list AS b);
+        """
+        st0 = self.eng.sync_script_text(not_in_sql)
+        self.assertEqual(st0["execution"]["result_query"]["count"], 0)
+
+        audit_issues = st0["query_audit"]["issues"]
+        not_in_issue = next((it for it in audit_issues if it.get("fix_kind") == "add_not_in_not_null"), None)
+        lj_issue = next((it for it in audit_issues if it.get("fix_kind") == "move_to_left_join_on"), None)
+        self.assertIsNotNone(not_in_issue, "Автоаудит должен выставлять fix_kind='add_not_in_not_null'!")
+        self.assertIsNotNone(lj_issue, "Автоаудит должен выставлять fix_kind='move_to_left_join_on'!")
+
+        # Применяем Quick Fix NOT IN -> IS NOT NULL
+        st_fixed_ni = self.eng.fix_not_in_null_trap(not_in_issue["pred_id"])
+        self.assertIn("is not null", st_fixed_ni["queries"]["result_query"].lower())
+        self.assertEqual(st_fixed_ni["execution"]["result_query"]["count"], 1,
+                         "После добавления IS NOT NULL должна вернуться 1 строка!")
+
+        # Повторный вызов не дублирует IS NOT NULL
+        with self.assertRaises(ValueError):
+            self.eng.fix_not_in_null_trap(not_in_issue["pred_id"])
+
+        # Применяем Quick Fix LEFT JOIN -> перенос p.is_active = 1 в ON LEFT JOIN
+        st_fixed_lj = self.eng.move_predicate(lj_issue["pred_id"], lj_issue["fix_target"])
+        self.assertEqual(st_fixed_lj["execution"]["result_query"]["count"], 2,
+                         "После переноса в ON LEFT JOIN возвращаются обе строки (включая NULL)!")
+
+        # Двойной Undo возвращает исходный SQL и 0 строк
+        self.eng.undo_graph_action()
+        st_undone = self.eng.undo_graph_action()
+        self.assertEqual(st_undone["queries"], st_undone["baseline_queries"])
+        self.assertEqual(st_undone["execution"]["result_query"]["count"], 0)
+
+        # 2. Неоднозначная причина (Fan-out дубли в DETECTIVE_SCRIPT): fix_kind отсутствует, culprit_table заполнен
+        self.eng.sync_script_text(DETECTIVE_SCRIPT)
+        res_dup = self.det.run_tool("why_duplicates", {"target_node": "mart_test", "condition": "order_id"})
+        dup_det = (res_dup.get("culprit_details") or {}).get("mart_test|JOIN_0") or {}
+        self.assertNotIn("fix_kind", dup_det, "Для неоднозначного Fan-out не должно быть автофикса!")
+        self.assertEqual(dup_det.get("culprit_table"), "raw_fx")
+
+        # 3. Контракт UI в graph_tab.js и server.py
+        root_dir = Path(__file__).resolve().parent.parent
+        gt_txt = (root_dir / "static" / "js" / "graph" / "graph_tab.js").read_text(encoding="utf-8")
+        srv_txt = (root_dir / "server.py").read_text(encoding="utf-8")
+        self.assertIn("openQuickFixPopover(", gt_txt)
+        self.assertIn("applyQuickFixAction(", gt_txt)
+        self.assertIn("/api/fix_not_in_null", gt_txt)
+        self.assertIn("/api/fix_not_in_null", srv_txt)
 
 if __name__ == "__main__":
     unittest.main()

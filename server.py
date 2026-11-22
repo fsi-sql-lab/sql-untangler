@@ -131,6 +131,8 @@ _EXPECTED_USER_VALUE_ERROR_MARKERS = (
     "Журнал изменений графа пуст",
     "Шаг не найден в истории",
     "Нельзя перенести в HAVING",
+    "В условии не найден подзапрос NOT IN",
+    "Quick Fix NOT IN применим только",
 )
 
 
@@ -345,6 +347,8 @@ class UntanglerRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(ENGINE.unroll_subqueries(payload["node_id"]))
             elif self.path == "/api/expand_star":
                 self._send_json(ENGINE.expand_star_projections(payload.get("node_id")))
+            elif self.path == "/api/fix_not_in_null":
+                self._send_json(ENGINE.fix_not_in_null_trap(payload["pred_id"]))
             elif self.path == "/api/generate_create_from_insert":
                 new_script = generate_create_table_for_insert_in_script(ENGINE, payload["table_name"])
                 state = ENGINE.sync_script_text(new_script)

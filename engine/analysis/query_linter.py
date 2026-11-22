@@ -37,6 +37,8 @@ def run_automatic_query_audit(
         detail: str,
         pred_id: str = "",
         join_key: str = "",
+        fix_kind: str = "",
+        fix_target: str = "",
     ) -> None:
         item = {
             "node_id": nid,
@@ -45,10 +47,18 @@ def run_automatic_query_audit(
             "detail": detail,
             "pred_id": pred_id,
             "join_key": join_key,
+            "fix_kind": fix_kind,
+            "fix_target": fix_target,
         }
         issues.append(item)
         node_warnings.setdefault(nid, []).append(
-            {"severity": severity, "title": title, "detail": detail}
+            {
+                "severity": severity,
+                "title": title,
+                "detail": detail,
+                "fix_kind": fix_kind,
+                "fix_target": fix_target,
+            }
         )
         if pred_id and pred_id not in warn_preds:
             warn_preds.append(pred_id)
@@ -85,6 +95,8 @@ def run_automatic_query_audit(
                 "medium",
                 "🌟 В SELECT используется «*» (скрыта трассировка полей)",
                 "Звёздочка «*» мешает сквозной поколоночной трассировке (CLL). Нажмите «✂️ Развернуть * в поля» на карточке узла, чтобы явно выписать колонки.",
+                fix_kind="expand_star",
+                fix_target=nid,
             )
 
         # 0b. Проверка на диалектные / неподдерживаемые визуальным графом конструкции
@@ -147,6 +159,8 @@ def run_automatic_query_audit(
                             f"Условие WHERE [{p_sql}] обращается к правой таблице LEFT JOIN '{tbl_n} ({only_al})' без учёта NULL и превращает LEFT JOIN в INNER JOIN!",
                             pred_id=pred_id,
                             join_key=f"{nid}|JOIN_{left_join_aliases[only_al]}",
+                            fix_kind="move_to_left_join_on",
+                            fix_target=f"{nid}|JOIN_{left_join_aliases[only_al]}",
                         )
 
             # 1b. Ловушка WHERE x NOT IN (SELECT y FROM ...)
@@ -165,6 +179,8 @@ def run_automatic_query_audit(
                                 "💀 Ловушка NOT IN с NULL (0 строк!)",
                                 f"Подзапрос внутри [{p_sql}] возвращает NULL на текущих данных! В SQL 'x NOT IN (..., NULL)' всегда даёт UNKNOWN и убивает всю выборку (добавьте IS NOT NULL).",
                                 pred_id=pred_id,
+                                fix_kind="add_not_in_not_null",
+                                fix_target=pred_id,
                             )
 
         # 2. Проверка секций ON LEFT JOIN на фильтр левой таблицы

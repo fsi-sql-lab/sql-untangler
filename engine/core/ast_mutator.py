@@ -1282,3 +1282,103 @@ class ASTMutatorMixin:
         self._record_graph_action(f"Вынесены подзапросы [{names_str}] из '{node_id}' в CTE", snap)
         self.last_action_log = f"📦 Подзапросы [{names_str}] вынесены в отдельные CTE на графе!"
         return self.build_graph_state()
+
+    def fix_not_in_null_trap(self, pred_id: str) -> Dict[str, Any]:
+        """
+        Quick Fix для ловушки NOT IN (SELECT col FROM ...):
+        добавляет защиту `col IS NOT NULL` в WHERE подзапроса (и всех веток UNION внутри него),
+        проверяет изменение результата в DuckDB и записывает шаг в историю Undo.
+        """
+        ensure_engine_format_ast_cached(self)
+        state_before = self.build_graph_state()
+        exec_before = state_before.get("execution") or {}
+        snap = self._take_snapshot()
+
+        parts = (pred_id or "").split("|")
+        if len(parts) != 3:
+            raise ValueError("Условие не найдено.")
+        nid, zone, idx_s = parts
+        idx = int(idx_s)
+        if nid not in self.queries and "::cte::" not in nid:
+            raise ValueError("Quick Fix NOT IN применим только к расчётным узлам и CTE.")
+
+        owner, sub_cte = self.parse_node_id(nid)
+        root_ast, sel = self.get_select_node(owner, sub_cte)
+        p_expr = self.get_predicate_expr(sel, zone, idx)
+        if p_expr is None:
+            raise ValueError("Условие не найдено.")
+
+        old_sql = p_expr.sql(self.dialect)
+        modified = False
+        added_guards: List[str] = []
+
+        for not_node in list(p_expr.find_all(exp.Not)):
+            if not isinstance(not_node.this, exp.In):
+                continue
+            sq = not_node.this.args.get("query")
+            inner_q = sq.this if isinstance(sq, exp.Subquery) else sq
+            if inner_q is None:
+                continue
+
+            sub_selects: List[exp.Select] = []
+            if isinstance(inner_q, exp.Select):
+                sub_selects = [inner_q]
+            elif isinstance(inner_q, exp.Union):
+                for s in inner_q.find_all(exp.Select):
+                    if s.parent is None or isinstance(s.parent, (exp.Union, exp.Subquery)):
+                        sub_selects.append(s)
+
+            for sub_sel in sub_selects:
+                if not sub_sel.expressions:
+                    continue
+                first_proj = sub_sel.expressions[0]
+                col_expr = first_proj.this if isinstance(first_proj, exp.Alias) else first_proj
+                if isinstance(col_expr, exp.Star) or (
+                        isinstance(col_expr, exp.Column) and isinstance(col_expr.this, exp.Star)
+                ):
+                    continue
+
+                guard_expr = sqlglot.parse_one(
+                    f"{col_expr.sql(self.dialect)} IS NOT NULL", read=self.dialect
+                )
+                wc = sub_sel.args.get("where")
+                existing_w = split_and(wc.this if wc else None)
+                if self._pred_exists_in_expr_list(existing_w, guard_expr, self.dialect):
+                    continue
+                sub_sel.set("where", exp.Where(this=combine_and(existing_w + [guard_expr])))
+                modified = True
+                added_guards.append(f"{col_expr.sql(self.dialect)} IS NOT NULL")
+
+        if not modified:
+            raise ValueError("В условии не найден подзапрос NOT IN (SELECT ...) без проверки IS NOT NULL.")
+
+        new_sql = p_expr.sql(self.dialect)
+        self.queries[owner] = self._format_ast(root_ast)
+
+        prev_hist = list(self.pred_lineage.pop(f"{nid}|{old_sql}", []))
+        if not prev_hist:
+            prev_hist.append(f"Исходно в {nid} ({zone}): {old_sql}")
+        guards_str = ", ".join(added_guards)
+        prev_hist.append(f"🛡️ Quick Fix NOT IN (+{guards_str}): {new_sql}")
+        self.pred_lineage[f"{nid}|{new_sql}"] = prev_hist
+
+        state_after = self.build_graph_state()
+        exec_after = state_after.get("execution") or {}
+
+        delta_notes: List[str] = []
+        for m_tbl in self.queries.keys():
+            b_cnt = (exec_before.get(m_tbl) or {}).get("count")
+            a_cnt = (exec_after.get(m_tbl) or {}).get("count")
+            if b_cnt is not None and a_cnt is not None and b_cnt != a_cnt:
+                delta_notes.append(f"в '{m_tbl}' {b_cnt} ➔ {a_cnt} стр.")
+
+        delta_suffix = f" (проверка DuckDB: {', '.join(delta_notes)})" if delta_notes else " (данные проверены в DuckDB)"
+        action_msg = f"Quick Fix: добавлено [{guards_str}] в подзапрос NOT IN узла '{nid}'{delta_suffix}"
+        self._record_graph_action(action_msg, snap)
+        self.last_action_log = f"🛡️ {action_msg}"
+        state_after["graph_history"] = [
+            {"step": h["step"], "time": h["time"], "description": h["description"]}
+            for h in reversed(self.graph_history)
+        ]
+        state_after["last_log"] = self.last_action_log
+        return state_after

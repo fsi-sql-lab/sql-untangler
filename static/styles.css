@@ -1453,3 +1453,93 @@ button.btn-purple:disabled {
   flex-shrink: 0;
   margin-left: 2px;
 }
+
+/* Кликабельные диагностические бейджи (💀 / 🛡️) и поповер Quick Fix (в 2 клика) */
+button.badge-qf-trigger {
+  cursor: pointer;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  transition: transform 0.1s, box-shadow 0.12s, filter 0.12s;
+}
+button.badge-qf-trigger:hover {
+  transform: translateY(-1px);
+  filter: brightness(0.96);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
+}
+
+.quick-fix-popover {
+  position: fixed;
+  z-index: 4200;
+  width: 340px;
+  max-width: 92vw;
+  background: var(--bg-panel);
+  border: 1.5px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.28);
+  padding: 10px 12px;
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+  color: var(--text-main);
+}
+.qf-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 800;
+  font-size: 12px;
+}
+.qf-diag-text {
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: var(--text-main);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  max-height: 84px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+.qf-actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.qf-action-btn {
+  width: 100%;
+  text-align: left;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+}
+.qf-action-btn.qf-autofix {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+}
+.qf-action-btn.qf-autofix:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+.qf-action-btn.qf-nav {
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+}
+.qf-action-btn.qf-nav:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}

@@ -128,6 +128,37 @@ def _unwrap_redundant_paren(node: Optional[exp.Expression]) -> Optional[exp.Expr
     return curr
 
 
+def _extract_is_not_null_target(node: Optional[exp.Expression]) -> Optional[exp.Expression]:
+    """
+    Распознаёт обе эквивалентные AST-формы для `X IS NOT NULL` и `NOT X IS NULL`
+    независимо от внутреннего имени флага отрицания у exp.Is в текущей версии sqlglot.
+    Двойное отрицание `NOT (X IS NOT NULL)` и обычный `X IS NULL` не трогает.
+    """
+    u = _unwrap_redundant_paren(node)
+    if u is None:
+        return None
+
+    def _is_probe_sql(is_node: exp.Is) -> str:
+        probe = is_node.copy()
+        probe.set("this", exp.Var(this="__SQLU_X__"))
+        for sub in probe.walk():
+            sub.comments = None
+        return " ".join(probe.sql().strip().upper().split())
+
+    if isinstance(u, exp.Not):
+        inner = _unwrap_redundant_paren(u.this)
+        if isinstance(inner, exp.Is) and _is_probe_sql(inner) == "__SQLU_X__ IS NULL":
+            return inner.this
+        return None
+
+    if isinstance(u, exp.Is):
+        if _is_probe_sql(u) == "__SQLU_X__ IS NOT NULL":
+            return u.this
+        return None
+
+    return None
+
+
 def _flatten_and_chain(node: exp.Expression) -> List[exp.Expression]:
     u = _unwrap_redundant_paren(node)
     if isinstance(u, exp.And):
@@ -169,6 +200,11 @@ def _compare_ast_nodes(
             f"({orig_u.sql(dialect) if orig_u else 'None'}), "
             f"got {type(fmt_u).__name__ if fmt_u else 'None'}"
         )
+
+    orig_nn = _extract_is_not_null_target(orig_u)
+    fmt_nn = _extract_is_not_null_target(fmt_u)
+    if orig_nn is not None and fmt_nn is not None:
+        return _compare_ast_nodes(orig_nn, fmt_nn, dialect, f"{path}.IsNotNull")
 
     if isinstance(orig_u, exp.And) and isinstance(fmt_u, exp.And):
         orig_parts = _flatten_and_chain(orig_u)

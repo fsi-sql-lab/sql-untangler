@@ -8,6 +8,7 @@
 - Режима №3 («Почему запись в таблице X прошла для условия Y»):
   выводит по каждой таблице полный список пройденных условий WHERE / JOIN ON / HAVING
   вместе с фактическими значениями полей по всем строкам группы (до 5 строк, например: order_id IN (101, 105)).
+- Заполнение структурированных метаданных culprit_details для поповера Quick Fix (в 2 клика).
 """
 
 import sys
@@ -134,7 +135,7 @@ class DetectiveDupsAndPresentMixin:
         if not t_cols:
             if depth == 0:
                 raise ValueError(f"Не удалось прочитать таблицу '{target_ref}'.")
-            return {"verdict": "", "node_badges": {}, "culprit_joins": []}
+            return {"verdict": "", "node_badges": {}, "culprit_joins": [], "culprit_details": {}}
 
         missing_pk = [c for c in pk_cols if c not in t_cols]
         if missing_pk:
@@ -143,12 +144,13 @@ class DetectiveDupsAndPresentMixin:
                     f"Поле PK ({', '.join(missing_pk)}) не найдено в таблице '{nodes[target_node]['title']}'.\n"
                     f"Доступные колонки: {', '.join(sorted(t_cols))}"
                 )
-            return {"verdict": "", "node_badges": {}, "culprit_joins": []}
+            return {"verdict": "", "node_badges": {}, "culprit_joins": [], "culprit_details": {}}
 
         pk_by_node = self._build_pk_cols_by_node(con, target_node, pk_cols, ordered, edges)
 
         node_badges: Dict[str, Dict[str, Any]] = {}
         culprit_joins: List[str] = []
+        culprit_details: Dict[str, Dict[str, Any]] = {}
         verdict_text = ""
 
         for n in ordered:
@@ -188,6 +190,13 @@ class DetectiveDupsAndPresentMixin:
                         con, state, n, node_pks
                     )
                     culprit_joins.extend(bad_j_keys)
+                    for b_idx, b_key in enumerate(bad_j_keys):
+                        r_tbl = fanout_pivots[b_idx][0] if b_idx < len(fanout_pivots) else nid
+                        culprit_details[b_key] = {
+                            "reason": f"Дубли по PK ({pk_csv}) [примеры: {sample_str}]. {j_reason}",
+                            "kind": "join_fanout",
+                            "culprit_table": r_tbl,
+                        }
                     node_badges[nid] = {
                         "status": "dropped_here",
                         "badge": f"💥 РОЖДЕНИЕ ДУБЛЕЙ ({len(dup_rows)} кл.)",
@@ -208,6 +217,7 @@ class DetectiveDupsAndPresentMixin:
                                     on_sql,
                                     node_badges,
                                     culprit_joins,
+                                    culprit_details=culprit_details,
                                     depth=depth,
                                 )
                                 if root_note:
@@ -243,6 +253,7 @@ class DetectiveDupsAndPresentMixin:
             "node_badges": node_badges,
             "culprit_preds": [],
             "culprit_joins": culprit_joins,
+            "culprit_details": culprit_details,
         }
 
     def _find_pk_fanout_join_in_node(
@@ -342,6 +353,7 @@ class DetectiveDupsAndPresentMixin:
         on_sql: str,
         node_badges: Dict[str, Dict[str, Any]],
         culprit_joins: List[str],
+        culprit_details: Optional[Dict[str, Dict[str, Any]]] = None,
         depth: int = 0,
     ) -> str:
         """
@@ -382,6 +394,9 @@ class DetectiveDupsAndPresentMixin:
         for cj in sub_res.get("culprit_joins") or []:
             if cj not in culprit_joins:
                 culprit_joins.append(cj)
+        if culprit_details is not None:
+            for ck, cv in (sub_res.get("culprit_details") or {}).items():
+                culprit_details.setdefault(ck, cv)
 
         if found_dups_in_right:
             return (
@@ -424,6 +439,7 @@ class DetectiveDupsAndPresentMixin:
         node_badges: Dict[str, Dict[str, Any]] = {}
         culprit_preds: List[str] = []
         culprit_joins: List[str] = []
+        culprit_details: Dict[str, Dict[str, Any]] = {}
         suspicious_notes: List[str] = []
         table_pass_summaries: List[str] = []
 
@@ -556,7 +572,13 @@ class DetectiveDupsAndPresentMixin:
                     continue
                 vals_note = self._extract_expr_col_values(p, row_dict, inner_vals_map)
                 if isinstance(p, exp.Or) or list(p.find_all(exp.Or)):
-                    culprit_preds.append(f"{nid}|WHERE|{idx}")
+                    p_key = f"{nid}|WHERE|{idx}"
+                    culprit_preds.append(p_key)
+                    culprit_details[p_key] = {
+                        "reason": f"Запись прошла в «{n['title']}» через условие с OR [{p_sql}] (значения: {vals_note})",
+                        "kind": "where_or_passed",
+                        "culprit_table": nid,
+                    }
                     msg = f"⚠️ прошла WHERE с OR [{p_sql}] (значение в таблице: {vals_note})"
                     node_passed_items.append(msg)
                     suspicious_notes.append(f"в «{n['title']}» {msg}")
@@ -613,6 +635,7 @@ class DetectiveDupsAndPresentMixin:
             "node_badges": node_badges,
             "culprit_preds": culprit_preds,
             "culprit_joins": culprit_joins,
+            "culprit_details": culprit_details,
         }
 
     @staticmethod
