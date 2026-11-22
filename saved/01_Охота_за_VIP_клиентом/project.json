@@ -2,7 +2,7 @@
   "name": "01_Охота_за_VIP_клиентом",
   "description": "🎯 Сценарий демонстрации (Граф, Аудит рисков, Сыщик и Drag & Drop):\n1. Перейдите на Вкладку 2 («Распутыватель и Сыщик») и нажмите «✂️ Расплести все CTE».\n2. Нажмите «⚠️ Риски» в шапке: автоаудит подсветит ловушку LEFT JOIN в WHERE (p.is_active = 1 в cte_orders_enriched).\n3. Откройте «🕵️ Сыщик» ➔ Режим №1 (Почему нет данных в mart_vip_report) ➔ условие: client_id = 777.\n4. Перетащите мышкой условие p.is_active = 1 из WHERE внутрь блока LEFT JOIN stg_promos ON ... ➔ клиент Client_777_VIP вернётся в витрину (4 строки вместо 3)!\n5. Для демонстрации Обратного синтеза с нуля (3 из 4 строк) переключитесь во вложенную ветку «01a_Обратный_синтез_3_из_4» слева.",
   "created_at": "2026-11-19 16:25:24",
-  "updated_at": "2026-11-22 20:09:29",
+  "updated_at": "2026-11-22 20:25:37",
   "dialect": "postgres",
   "fmt_config": {
     "preset": "river",
@@ -19,10 +19,10 @@
     "cte_indent": 6,
     "max_line_len": 100
   },
-  "last_action_log": "⚠️ Перенос изменил результат на данных: в 'mart_vip_report' число строк изменилось (3 ➔ 4 стр.)! (Нажмите ↩️ Undo для отката)",
+  "last_action_log": "↩️ Отменено действие: Изменён тип JOIN #1 в 'mart_vip_report' на LEFT JOIN",
   "graph": {
     "queries": {
-      "mart_vip_report": "with cte_clean_clients as (\n      select c.client_id,\n             c.client_name,\n             c.segment,\n             c.region,\n             md5(c.email) as client_hash\n        from stg_clients as c\n       where c.is_blocked = 0\n         and c.region in ('MSK', 'SPB')\n  ),\n     cte_orders_enriched as (\n      select o.order_id,\n             o.client_id,\n             o.order_amount,\n             coalesce(p.promo_code, 'NO_PROMO') as promo_used,\n             coalesce(p.discount_pct, 0) as discount_pct\n        from stg_orders as o\n        left join stg_promos as p\n               on p.promo_id = o.promo_id\n              and p.is_active = 1\n       where o.order_status = 'PAID'\n  )\nselect cl.client_id,\n       cl.client_name,\n       cl.segment,\n       cl.region,\n       oe.promo_used,\n       oe.order_amount,\n       cl.client_hash\n  from cte_clean_clients as cl\n inner join cte_orders_enriched as oe\n         on oe.client_id = cl.client_id\n        and oe.order_amount >= 1000"
+      "mart_vip_report": "with cte_clean_clients as (\n      select c.client_id,\n             c.client_name,\n             c.segment,\n             c.region,\n             md5(c.email) as client_hash\n        from stg_clients as c\n       where c.is_blocked = 0\n         and c.region in ('MSK', 'SPB')\n  ),\n     cte_orders_enriched as (\n      select o.order_id,\n             o.client_id,\n             o.order_amount,\n             coalesce(p.promo_code, 'NO_PROMO') as promo_used,\n             coalesce(p.discount_pct, 0) as discount_pct\n        from stg_orders as o\n        left join stg_promos as p\n               on p.promo_id = o.promo_id\n       where o.order_status = 'PAID'\n         and p.is_active = 1\n  )\nselect cl.client_id,\n       cl.client_name,\n       cl.segment,\n       cl.region,\n       oe.promo_used,\n       oe.order_amount,\n       cl.client_hash\n  from cte_clean_clients as cl\n inner join cte_orders_enriched as oe\n         on oe.client_id = cl.client_id\n where oe.order_amount >= 1000"
     },
     "baseline_queries": {
       "mart_vip_report": "with cte_clean_clients as (\n      select c.client_id,\n             c.client_name,\n             c.segment,\n             c.region,\n             md5(c.email) as client_hash\n        from stg_clients as c\n       where c.is_blocked = 0\n         and c.region in ('MSK', 'SPB')\n  ),\n     cte_orders_enriched as (\n      select o.order_id,\n             o.client_id,\n             o.order_amount,\n             coalesce(p.promo_code, 'NO_PROMO') as promo_used,\n             coalesce(p.discount_pct, 0) as discount_pct\n        from stg_orders as o\n        left join stg_promos as p\n               on p.promo_id = o.promo_id\n       where o.order_status = 'PAID'\n         and p.is_active = 1\n  )\nselect cl.client_id,\n       cl.client_name,\n       cl.segment,\n       cl.region,\n       oe.promo_used,\n       oe.order_amount,\n       cl.client_hash\n  from cte_clean_clients as cl\n inner join cte_orders_enriched as oe\n         on oe.client_id = cl.client_id\n where oe.order_amount >= 1000"
@@ -46,91 +46,20 @@
     "staging_filters": {},
     "disabled_preds": [],
     "auto_added_cols": {},
-    "pred_lineage": {
-      "mart_vip_report|oe.order_amount >= 1000": [
-        "Исходно в mart_vip_report (WHERE): oe.order_amount >= 1000",
-        "➔ В mart_vip_report (JOIN_0): oe.order_amount >= 1000"
-      ],
-      "mart_vip_report::cte::cte_orders_enriched|p.is_active = 1": [
-        "Исходно в mart_vip_report::cte::cte_orders_enriched (WHERE): p.is_active = 1",
-        "➔ В mart_vip_report::cte::cte_orders_enriched (JOIN_0): p.is_active = 1"
-      ]
-    },
-    "graph_history": [
-      {
-        "step": 1,
-        "time": "20:06:51",
-        "description": "Изменён тип JOIN #1 в 'mart_vip_report' на LEFT JOIN",
-        "snapshot": {
-          "queries": {
-            "mart_vip_report": "with cte_clean_clients as (\n      select c.client_id,\n             c.client_name,\n             c.segment,\n             c.region,\n             md5(c.email) as client_hash\n        from stg_clients as c\n       where c.is_blocked = 0\n         and c.region in ('MSK', 'SPB')\n  ),\n     cte_orders_enriched as (\n      select o.order_id,\n             o.client_id,\n             o.order_amount,\n             coalesce(p.promo_code, 'NO_PROMO') as promo_used,\n             coalesce(p.discount_pct, 0) as discount_pct\n        from stg_orders as o\n        left join stg_promos as p\n               on p.promo_id = o.promo_id\n       where o.order_status = 'PAID'\n         and p.is_active = 1\n  )\nselect cl.client_id,\n       cl.client_name,\n       cl.segment,\n       cl.region,\n       oe.promo_used,\n       oe.order_amount,\n       cl.client_hash\n  from cte_clean_clients as cl\n inner join cte_orders_enriched as oe\n         on oe.client_id = cl.client_id\n where oe.order_amount >= 1000"
-          },
-          "auto_added_cols": {},
-          "pred_lineage": {},
-          "staging_filters": {},
-          "disabled_preds": []
-        }
-      },
-      {
-        "step": 2,
-        "time": "20:07:11",
-        "description": "Изменён тип JOIN #1 в 'mart_vip_report' на INNER JOIN",
-        "snapshot": {
-          "queries": {
-            "mart_vip_report": "with cte_clean_clients as (\n      select c.client_id,\n             c.client_name,\n             c.segment,\n             c.region,\n             md5(c.email) as client_hash\n        from stg_clients as c\n       where c.is_blocked = 0\n         and c.region in ('MSK', 'SPB')\n  ),\n     cte_orders_enriched as (\n      select o.order_id,\n             o.client_id,\n             o.order_amount,\n             coalesce(p.promo_code, 'NO_PROMO') as promo_used,\n             coalesce(p.discount_pct, 0) as discount_pct\n        from stg_orders as o\n        left join stg_promos as p\n               on p.promo_id = o.promo_id\n       where o.order_status = 'PAID'\n         and p.is_active = 1\n  )\nselect cl.client_id,\n       cl.client_name,\n       cl.segment,\n       cl.region,\n       oe.promo_used,\n       oe.order_amount,\n       cl.client_hash\n  from cte_clean_clients as cl\n  left join cte_orders_enriched as oe\n         on oe.client_id = cl.client_id\n where oe.order_amount >= 1000"
-          },
-          "auto_added_cols": {},
-          "pred_lineage": {},
-          "staging_filters": {},
-          "disabled_preds": []
-        }
-      },
-      {
-        "step": 3,
-        "time": "20:07:18",
-        "description": "Перенос из mart_vip_report (WHERE): [oe.order_amount >= 1000] ➔ в mart_vip_report (JOIN_0): [oe.order_amount >= 1000]",
-        "snapshot": {
-          "queries": {
-            "mart_vip_report": "with cte_clean_clients as (\n      select c.client_id,\n             c.client_name,\n             c.segment,\n             c.region,\n             md5(c.email) as client_hash\n        from stg_clients as c\n       where c.is_blocked = 0\n         and c.region in ('MSK', 'SPB')\n  ),\n     cte_orders_enriched as (\n      select o.order_id,\n             o.client_id,\n             o.order_amount,\n             coalesce(p.promo_code, 'NO_PROMO') as promo_used,\n             coalesce(p.discount_pct, 0) as discount_pct\n        from stg_orders as o\n        left join stg_promos as p\n               on p.promo_id = o.promo_id\n       where o.order_status = 'PAID'\n         and p.is_active = 1\n  )\nselect cl.client_id,\n       cl.client_name,\n       cl.segment,\n       cl.region,\n       oe.promo_used,\n       oe.order_amount,\n       cl.client_hash\n  from cte_clean_clients as cl\n inner join cte_orders_enriched as oe\n         on oe.client_id = cl.client_id\n where oe.order_amount >= 1000"
-          },
-          "auto_added_cols": {},
-          "pred_lineage": {},
-          "staging_filters": {},
-          "disabled_preds": []
-        }
-      },
-      {
-        "step": 4,
-        "time": "20:09:29",
-        "description": "Перенос из mart_vip_report::cte::cte_orders_enriched (WHERE): [p.is_active = 1] ➔ в mart_vip_report::cte::cte_orders_enriched (JOIN_0): [p.is_active = 1] ⚠️ ВНИМАНИЕ (проверка DuckDB): в 'mart_vip_report' число строк изменилось (3 ➔ 4 стр.)!",
-        "snapshot": {
-          "queries": {
-            "mart_vip_report": "with cte_clean_clients as (\n      select c.client_id,\n             c.client_name,\n             c.segment,\n             c.region,\n             md5(c.email) as client_hash\n        from stg_clients as c\n       where c.is_blocked = 0\n         and c.region in ('MSK', 'SPB')\n  ),\n     cte_orders_enriched as (\n      select o.order_id,\n             o.client_id,\n             o.order_amount,\n             coalesce(p.promo_code, 'NO_PROMO') as promo_used,\n             coalesce(p.discount_pct, 0) as discount_pct\n        from stg_orders as o\n        left join stg_promos as p\n               on p.promo_id = o.promo_id\n       where o.order_status = 'PAID'\n         and p.is_active = 1\n  )\nselect cl.client_id,\n       cl.client_name,\n       cl.segment,\n       cl.region,\n       oe.promo_used,\n       oe.order_amount,\n       cl.client_hash\n  from cte_clean_clients as cl\n inner join cte_orders_enriched as oe\n         on oe.client_id = cl.client_id\n        and oe.order_amount >= 1000"
-          },
-          "auto_added_cols": {},
-          "pred_lineage": {
-            "mart_vip_report|oe.order_amount >= 1000": [
-              "Исходно в mart_vip_report (WHERE): oe.order_amount >= 1000",
-              "➔ В mart_vip_report (JOIN_0): oe.order_amount >= 1000"
-            ]
-          },
-          "staging_filters": {},
-          "disabled_preds": []
-        }
-      }
-    ]
+    "pred_lineage": {},
+    "graph_history": []
   },
   "ui_state": {
     "active_tab": "graph",
     "is_readonly": true,
-    "selected_node_id": "mart_vip_report::cte::cte_orders_enriched",
+    "selected_node_id": "mart_vip_report",
     "layout_dir": "LR",
     "layout_algo": "boxes",
     "edge_style": "orthogonal",
     "manual_positions": {
       "mart_vip_report": {
-        "x": 2102,
-        "y": 590
+        "x": 2152,
+        "y": 547
       }
     },
     "collapsed_cards": {},
