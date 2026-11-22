@@ -844,9 +844,6 @@ class TestDialectsAndUiContracts(unittest.TestCase):
         3) Проверяет отсутствие дублирующихся методов верхнего уровня во всех .js модулях.
         4) Проверяет контракты UI в static/index.html и static/js/.
         """
-        import shutil
-        import subprocess
-
         self.eng.set_sql_dialect("postgres")
         self.eng.sync_script_text("""
             CREATE TABLE orders (order_id INT, status VARCHAR);
@@ -879,7 +876,6 @@ class TestDialectsAndUiContracts(unittest.TestCase):
         js_files.sort()
         self.assertTrue(len(js_files) >= 10, "Ожидались все JS-модули из static/js/")
 
-        node_bin = shutil.which("node")
         js_files_map = {}
 
         for js_path in js_files:
@@ -887,21 +883,6 @@ class TestDialectsAndUiContracts(unittest.TestCase):
             with open(js_path, "r", encoding="utf-8") as f:
                 js_code = f.read()
             js_files_map[fname] = js_code
-
-            # 1. Проверка через реальный движок V8 (node --check), если Node.js установлен в системе
-            if node_bin:
-                proc = subprocess.run(
-                    [node_bin, "--check", js_path],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                )
-                self.assertEqual(
-                    proc.returncode,
-                    0,
-                    f"Синтаксическая ошибка JS (node --check) в файле {fname}:\n{proc.stderr}",
-                )
 
             # 2. Проверка на дубликаты const/let в одной области видимости { ... }
             dup_vars = self._find_duplicate_const_let_in_js_scopes(js_code)

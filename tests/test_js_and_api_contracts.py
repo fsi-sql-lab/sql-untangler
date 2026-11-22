@@ -33,24 +33,30 @@ class TestJsAndApiContracts(unittest.TestCase):
         js_files = sorted(STATIC_JS_DIR.rglob("*.js"))
         self.assertTrue(len(js_files) > 0, "Не найдены .js файлы в static/js/")
 
-        node_bin = shutil.which("node")
         for js_path in js_files:
             rel_name = js_path.relative_to(PROJECT_ROOT)
             content = js_path.read_text(encoding="utf-8")
             self.assertTrue(len(content.strip()) > 0, f"Файл {rel_name} пуст!")
 
-            if node_bin:
-                proc = subprocess.run(
-                    [node_bin, "--check", str(js_path)],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
+        node_bin = shutil.which("node")
+        if node_bin:
+            check_js = (
+                "const fs = require('fs'); const vm = require('vm'); "
+                "for (const p of process.argv.slice(1)) { "
+                "  new vm.Script(fs.readFileSync(p, 'utf8'), { filename: p }); "
+                "}"
+            )
+            proc = subprocess.run(
+                [node_bin, "-e", check_js, *(str(p) for p in js_files)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if proc.returncode != 0:
+                self.fail(
+                    f"Синтаксическая ошибка JS (V8 vm.Script):\n{proc.stderr or proc.stdout}"
                 )
-                if proc.returncode != 0:
-                    self.fail(
-                        f"Синтаксическая ошибка JS в файле {rel_name}:\n{proc.stderr or proc.stdout}"
-                    )
 
     def test_02_js_api_routes_exist_in_server_py(self) -> None:
         self.assertTrue(SERVER_PY_PATH.exists(), "Файл server.py не найден")

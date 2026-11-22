@@ -211,6 +211,7 @@ class DetectiveNoDataMixin(DetectiveNoDataPivotMixin):
                         adapted_cond,
                         is_partial_loss=True,
                         culprit_details_out=culprit_details,
+                        state=state,
                     )
                     if k_preds or k_joins:
                         culprit_preds.extend(k_preds)
@@ -255,6 +256,7 @@ class DetectiveNoDataMixin(DetectiveNoDataPivotMixin):
                         adapted_cond,
                         is_partial_loss=False,
                         culprit_details_out=culprit_details,
+                        state=state,
                     )
                     if from_was_empty and not k_preds and not k_joins and not born_in_this_node:
                         node_badges[nid] = {
@@ -429,12 +431,13 @@ class DetectiveNoDataMixin(DetectiveNoDataPivotMixin):
             return None
 
     def _find_exact_killer_independent(
-        self,
-        con: Any,
-        node: Dict[str, Any],
-        clean_cond: exp.Expression,
-        is_partial_loss: bool = False,
-        culprit_details_out: Optional[Dict[str, Dict[str, Any]]] = None,
+            self,
+            con: Any,
+            node: Dict[str, Any],
+            clean_cond: exp.Expression,
+            is_partial_loss: bool = False,
+            culprit_details_out: Optional[Dict[str, Dict[str, Any]]] = None,
+            state: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, List[str], List[str], bool]:
         nid = node["node_id"]
         owner, sub_cte = self.eng.parse_node_id(nid)
@@ -602,10 +605,13 @@ class DetectiveNoDataMixin(DetectiveNoDataPivotMixin):
                     inner_cond if can_eval_pre_group else None,
                     p,
                 )
+
+                if state is None:
+                    state = self.eng.build_graph_state()
                 extra_detail = (
-                    explain_window_filter_loss(self, con, self.eng.build_graph_state(), node, raw_sel, p, inner_cond)
-                    or explain_subquery_filter_loss(self, con, raw_sel, p, inner_cond)
-                    or ""
+                        explain_window_filter_loss(self, con, state, node, raw_sel, p, inner_cond)
+                        or explain_subquery_filter_loss(self, con, raw_sel, p, inner_cond)
+                        or ""
                 )
                 p_reason_txt = f"Отсечено условием WHERE [{p_sql}]{val_note}{extra_detail}"
                 reasons.append(p_reason_txt)
