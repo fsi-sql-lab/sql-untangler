@@ -113,11 +113,12 @@ class TestJsAndApiContracts(unittest.TestCase):
         all_js_text = "\n".join(p.read_text(encoding="utf-8") for p in js_files)
 
         missing_handlers = []
-        for m in re.finditer(r'onclick="([^"]+)"', html_text):
+        event_rx = re.compile(r'\b(?:onclick|onchange|oninput|onkeydown|onmousedown)="([^"]+)"')
+        for m in event_rx.finditer(html_text):
             expr = m.group(1)
             for call_m in re.finditer(r"\b([A-Z][a-zA-Z0-9_]*)\.([a-zA-Z0-9_]+)\s*\(", expr):
                 mod_name, fn_name = call_m.group(1), call_m.group(2)
-                if mod_name in ("Object", "JSON", "Math", "String", "Array", "Number"):
+                if mod_name in ("Object", "JSON", "Math", "String", "Array", "Number", "Date", "RegExp"):
                     continue
                 if not re.search(rf"\b{re.escape(fn_name)}\s*\(", all_js_text):
                     missing_handlers.append(f"{mod_name}.{fn_name}()")
@@ -134,6 +135,13 @@ class TestJsAndApiContracts(unittest.TestCase):
             len(set(script_srcs)),
             f"В static/index.html найдены дублирующиеся подключения <script>: {script_srcs}",
         )
+        for src in script_srcs:
+            if src.startswith("/static/"):
+                rel = src[len("/static/"):].lstrip("/")
+                self.assertTrue(
+                    (PROJECT_ROOT / "static" / rel).is_file(),
+                    f"В static/index.html подключён несуществующий скрипт: {src}",
+                )
 
     def test_05_i18n_trilingual_tuples_integrity(self) -> None:
         i18n_files = [
@@ -195,6 +203,7 @@ class TestJsAndApiContracts(unittest.TestCase):
             self.fail(f"Ошибка целостности триязычного словаря [RU, EN, ZH]:\n{proc.stderr or proc.stdout}")
 
     def test_06_server_json_default_serialization_decimal_date_datetime(self) -> None:
+        import io
         import server
 
         json_default_fn = getattr(server, "_json_default", None)
@@ -203,22 +212,64 @@ class TestJsAndApiContracts(unittest.TestCase):
             "В server.py должна быть объявлена функция _json_default для сериализации Decimal, date и datetime!",
         )
 
+        max_safe = server.JS_MAX_SAFE_INT
         sample_payload = {
             "amount_dec": Decimal("1540.75"),
             "zero_dec": Decimal("0.00"),
+            "high_prec_dec": Decimal("999999999999999999.12345"),
             "report_date": date(2025, 11, 18),
             "created_at": datetime(2025, 11, 18, 14, 25, 30),
-            "tags_set": {"alpha", "beta"},
+            "tags_set": {"beta", "alpha"},
+            "pair_tuple": (1, Decimal("2.50")),
+            "safe_edge_int": max_safe,
+            "unsafe_pos_bigint": max_safe + 1,
+            "unsafe_neg_bigint": -(max_safe + 1),
+            "bool_flag": False,
+            "crlf_sql": "SELECT 1\r\nFROM t;\r\n",
             "nested_rows": [
                 {"id": 1, "price": Decimal("99.95"), "dt": date(2025, 1, 1)},
             ],
         }
-        raw_json = json.dumps(sample_payload, default=json_default_fn, ensure_ascii=False)
-        decoded = json.loads(raw_json)
 
+        # Сквозная проверка через реальный UntanglerRequestHandler._send_json без поднятия сокета
+        captured_status = []
+        captured_headers = {}
+
+        class _DummyHandler:
+            def __init__(self) -> None:
+                self.wfile = io.BytesIO()
+
+            def send_response(self, status: int) -> None:
+                captured_status.append(status)
+
+            def send_header(self, k: str, v: str) -> None:
+                captured_headers[k] = v
+
+            def end_headers(self) -> None:
+                pass
+
+        dummy = _DummyHandler()
+        server.UntanglerRequestHandler._send_json(dummy, sample_payload, status=200)
+        raw_bytes = dummy.wfile.getvalue()
+        raw_json = raw_bytes.decode("utf-8")
+
+        self.assertEqual(captured_status, [200])
+        self.assertEqual(captured_headers.get("Content-Type"), "application/json; charset=utf-8")
+        self.assertEqual(int(captured_headers.get("Content-Length", "0")), len(raw_bytes))
+        self.assertNotIn("\\r\\n", raw_json, "_send_json должен нормализовать CRLF в LF!")
+
+        decoded = json.loads(raw_json)
         self.assertAlmostEqual(float(decoded["amount_dec"]), 1540.75, places=2)
+        self.assertEqual(decoded["high_prec_dec"], "999999999999999999.12345")
         self.assertEqual(decoded["report_date"], "2025-11-18")
         self.assertTrue(str(decoded["created_at"]).startswith("2025-11-18T14:25:30"))
+        self.assertEqual(decoded["tags_set"], ["alpha", "beta"])
+        self.assertEqual(decoded["pair_tuple"], [1, 2.5])
+        self.assertEqual(decoded["safe_edge_int"], max_safe)
+        self.assertEqual(decoded["unsafe_pos_bigint"], str(max_safe + 1))
+        self.assertEqual(decoded["unsafe_neg_bigint"], str(-(max_safe + 1)))
+        self.assertIs(decoded["bool_flag"], False)
+        self.assertEqual(decoded["crlf_sql"], "SELECT 1\nFROM t;\n")
         self.assertEqual(float(decoded["nested_rows"][0]["price"]), 99.95)
 
     def test_07_crlf_normalization_and_105_nodes_weave_unroll_performance(self) -> None:

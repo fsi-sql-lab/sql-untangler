@@ -392,13 +392,17 @@ class TestDetective(unittest.TestCase):
         self.assertNotIn("fix_kind", dup_det, "Для неоднозначного Fan-out не должно быть автофикса!")
         self.assertEqual(dup_det.get("culprit_table"), "raw_fx")
 
-        # 3. Контракт UI в graph_tab.js и server.py
+        # 3. Контракт UI в graph_tab.js, graph_quickfix.js, index.html и server.py
         root_dir = Path(__file__).resolve().parent.parent
         gt_txt = (root_dir / "static" / "js" / "graph" / "graph_tab.js").read_text(encoding="utf-8")
+        qf_txt = (root_dir / "static" / "js" / "graph" / "graph_quickfix.js").read_text(encoding="utf-8")
+        html_txt = (root_dir / "static" / "index.html").read_text(encoding="utf-8")
         srv_txt = (root_dir / "server.py").read_text(encoding="utf-8")
         self.assertIn("openQuickFixPopover(", gt_txt)
-        self.assertIn("applyQuickFixAction(", gt_txt)
-        self.assertIn("/api/fix_not_in_null", gt_txt)
+        self.assertIn("openQuickFixPopover(", qf_txt)
+        self.assertIn("applyQuickFixAction(", qf_txt)
+        self.assertIn("/api/fix_not_in_null", qf_txt)
+        self.assertIn("graph_quickfix.js", html_txt)
         self.assertIn("/api/fix_not_in_null", srv_txt)
 
 if __name__ == "__main__":

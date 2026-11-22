@@ -520,6 +520,322 @@ class TestDialectsAndUiContracts(unittest.TestCase):
 
         return duplicates
 
+    @staticmethod
+    def _strip_js_non_code_preserving_lines(js_code: str) -> str:
+        """
+        Заменяет комментарии, строковые литералы, regex-литералы и текстовые части шаблонов пробелами
+        (сохраняя переносы строк и JS-выражения внутри `${...}`), чтобы статический анализ объектов
+        и вызовов `this.method()` никогда не срабатывал на строках/HTML-шаблонах.
+        """
+        out = []
+        mode_stack = ["code"]
+        prev_sig_char = ";"
+        prev_word = ""
+        regex_prev_words = {"return", "case", "typeof", "void", "in", "of", "throw", "else", "do", "new"}
+        i, n = 0, len(js_code)
+
+        def _push_masked(seg: str) -> None:
+            for c in seg:
+                out.append("\n" if c == "\n" else " ")
+
+        while i < n:
+            ch = js_code[i]
+            top_mode = mode_stack[-1]
+
+            if top_mode == "template":
+                if ch == "\\":
+                    _push_masked(js_code[i: i + 2])
+                    i += 2
+                    continue
+                if ch == "$" and i + 1 < n and js_code[i + 1] == "{":
+                    mode_stack.append("template_expr")
+                    out.append("  ")
+                    prev_sig_char = "{"
+                    prev_word = ""
+                    i += 2
+                    continue
+                if ch == "`":
+                    mode_stack.pop()
+                    out.append(" ")
+                    prev_sig_char = "`"
+                    prev_word = ""
+                    i += 1
+                    continue
+                out.append("\n" if ch == "\n" else " ")
+                i += 1
+                continue
+
+            if ch == "/" and i + 1 < n and js_code[i + 1] == "/":
+                j = js_code.find("\n", i + 2)
+                if j == -1:
+                    _push_masked(js_code[i:])
+                    break
+                _push_masked(js_code[i:j])
+                i = j
+                continue
+
+            if ch == "/" and i + 1 < n and js_code[i + 1] == "*":
+                j = js_code.find("*/", i + 2)
+                if j == -1:
+                    _push_masked(js_code[i:])
+                    break
+                _push_masked(js_code[i: j + 2])
+                i = j + 2
+                continue
+
+            if ch == "/" and (prev_sig_char in "=(,:[!&|?{};~+-*^%<>" or prev_word in regex_prev_words):
+                start = i
+                i += 1
+                in_cls = False
+                while i < n and js_code[i] != "\n":
+                    if js_code[i] == "\\":
+                        i += 2
+                        continue
+                    if js_code[i] == "[":
+                        in_cls = True
+                    elif js_code[i] == "]":
+                        in_cls = False
+                    elif js_code[i] == "/" and not in_cls:
+                        i += 1
+                        while i < n and js_code[i].isalpha():
+                            i += 1
+                        break
+                    i += 1
+                _push_masked(js_code[start:i])
+                prev_sig_char = "/"
+                prev_word = ""
+                continue
+
+            if ch in ("'", '"'):
+                quote = ch
+                start = i
+                i += 1
+                while i < n:
+                    if js_code[i] == "\\":
+                        i += 2
+                        continue
+                    if js_code[i] == quote:
+                        i += 1
+                        break
+                    if js_code[i] == "\n":
+                        break
+                    i += 1
+                _push_masked(js_code[start:i])
+                prev_sig_char = quote
+                prev_word = ""
+                continue
+
+            if ch == "`":
+                mode_stack.append("template")
+                out.append(" ")
+                i += 1
+                continue
+
+            if ch == "{":
+                mode_stack.append("code_brace")
+                out.append("{")
+                prev_sig_char = "{"
+                prev_word = ""
+                i += 1
+                continue
+
+            if ch == "}":
+                if len(mode_stack) > 1 and mode_stack[-1] == "template_expr":
+                    mode_stack.pop()
+                    out.append(" ")
+                else:
+                    if len(mode_stack) > 1 and mode_stack[-1] == "code_brace":
+                        mode_stack.pop()
+                    out.append("}")
+                prev_sig_char = "}"
+                prev_word = ""
+                i += 1
+                continue
+
+            if ch.isalpha() or ch in ("_", "$"):
+                start = i
+                i += 1
+                while i < n and (js_code[i].isalnum() or js_code[i] in ("_", "$")):
+                    i += 1
+                w = js_code[start:i]
+                out.append(w)
+                prev_sig_char = w[-1]
+                prev_word = w
+                continue
+
+            out.append(ch)
+            if not ch.isspace():
+                prev_sig_char = ch
+                prev_word = ""
+            i += 1
+
+        return "".join(out)
+
+    @classmethod
+    def _audit_js_module_objects(cls, js_files_map: dict) -> tuple:
+        """
+        Кросс-файловый аудит модулей `window.<Mod> = { ... }` и `Object.assign(window.<Mod>, { ... })`:
+        1) Ловит дублирующиеся ключи/методы внутри одного объекта И при слиянии миксинов одного модуля.
+        2) Ловит вызовы несуществующих `this.method()` внутри методов модуля (игнорируя вложенные `function(...)` и DOM-методы).
+        """
+        dom_and_builtin_methods = {
+            "getAttribute", "setAttribute", "removeAttribute", "focus", "blur", "select",
+            "click", "closest", "querySelector", "querySelectorAll", "addEventListener",
+            "removeEventListener", "dispatchEvent", "scrollIntoView", "getBoundingClientRect",
+            "setSelectionRange", "toString", "valueOf", "hasOwnProperty", "call", "apply",
+            "bind", "submit", "reset", "remove", "appendChild", "insertBefore", "contains",
+            "matches", "getContext",
+        }
+        mod_header_rx = re.compile(
+            r"(?:window\.([A-Z][a-zA-Z0-9_$]*)\s*=\s*(?:Object\.assign\s*\(\s*(?:window\.)?[A-Z][a-zA-Z0-9_$]*\s*\|\|\s*\{\s*\}\s*,\s*)?\{|"
+            r"Object\.assign\s*\(\s*(?:window\.)?([A-Z][a-zA-Z0-9_$]*)\s*,\s*\{)"
+        )
+
+        defined_keys_by_mod = {}
+        key_origin_by_mod = {}
+        duplicate_key_errors = []
+        this_calls_to_check = []
+        stripped_by_file = {}
+
+        for fname, raw_code in js_files_map.items():
+            stripped = cls._strip_js_non_code_preserving_lines(raw_code)
+            stripped_by_file[fname] = stripped
+
+            for m in mod_header_rx.finditer(stripped):
+                mod_name = m.group(1) or m.group(2)
+                brace_start = m.end() - 1
+
+                # Ищем парную закрывающую '}' объекта модуля
+                depth = 0
+                brace_end = -1
+                for pos in range(brace_start, len(stripped)):
+                    c = stripped[pos]
+                    if c == "{":
+                        depth += 1
+                    elif c == "}":
+                        depth -= 1
+                        if depth == 0:
+                            brace_end = pos
+                            break
+                if brace_end == -1:
+                    continue
+
+                body = stripped[brace_start + 1: brace_end]
+                base_line = stripped.count("\n", 0, brace_start) + 1
+                defined_keys_by_mod.setdefault(mod_name, set())
+                key_origin_by_mod.setdefault(mod_name, {})
+
+                # 1. Извлекаем все ключи/методы ровно на глубине 0 внутри тела `{ ... }`
+                cur_depth = 0
+                paren_depth = 0
+                brack_depth = 0
+                expect_key = True
+                j = 0
+                bn = len(body)
+
+                while j < bn:
+                    ch = body[j]
+                    if ch in " \t\r\n":
+                        j += 1
+                        continue
+                    if cur_depth == 0 and paren_depth == 0 and brack_depth == 0:
+                        if ch == ",":
+                            expect_key = True
+                            j += 1
+                            continue
+                        if expect_key:
+                            m_prop = re.match(
+                                r"(?:async\s+|get\s+|set\s+)?([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?=(?:\(|\:))",
+                                body[j:],
+                            )
+                            if m_prop:
+                                k_name = m_prop.group(1)
+                                line_no = base_line + body.count("\n", 0, j)
+                                if k_name in key_origin_by_mod[mod_name]:
+                                    prev_loc = key_origin_by_mod[mod_name][k_name]
+                                    duplicate_key_errors.append(
+                                        f"Дублирующийся ключ/метод '{mod_name}.{k_name}' в {fname}:{line_no} (уже объявлен в {prev_loc})"
+                                    )
+                                else:
+                                    key_origin_by_mod[mod_name][k_name] = f"{fname}:{line_no}"
+                                defined_keys_by_mod[mod_name].add(k_name)
+                                expect_key = False
+                                j += m_prop.end()
+                                continue
+                    if ch == "{":
+                        cur_depth += 1
+                    elif ch == "}":
+                        cur_depth -= 1
+                        if cur_depth == 0 and paren_depth == 0 and brack_depth == 0:
+                            expect_key = True
+                    elif ch == "(":
+                        paren_depth += 1
+                    elif ch == ")":
+                        paren_depth -= 1
+                    elif ch == "[":
+                        brack_depth += 1
+                    elif ch == "]":
+                        brack_depth -= 1
+                    j += 1
+
+                # 2. Собираем динамические присваивания `this.prop =` внутри модуля
+                for assign_m in re.finditer(r"\bthis\.([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=(?!=)", body):
+                    defined_keys_by_mod[mod_name].add(assign_m.group(1))
+
+                # 3. Собираем вызовы `this.method(` вне вложенных `function(...) { ... }`
+                in_fn_depths = []
+                b_depth = 0
+                k = 0
+                while k < bn:
+                    c = body[k]
+                    if c == "{":
+                        b_depth += 1
+                        k += 1
+                        continue
+                    if c == "}":
+                        if in_fn_depths and in_fn_depths[-1] == b_depth:
+                            in_fn_depths.pop()
+                        b_depth = max(0, b_depth - 1)
+                        k += 1
+                        continue
+                    if c.isalpha() or c in ("_", "$"):
+                        st = k
+                        k += 1
+                        while k < bn and (body[k].isalnum() or body[k] in ("_", "$")):
+                            k += 1
+                        w = body[st:k]
+                        if w == "function":
+                            next_brace = body.find("{", k)
+                            if next_brace != -1:
+                                in_fn_depths.append(b_depth + 1)
+                        elif w == "this" and not in_fn_depths:
+                            m_call = re.match(r"\s*\.\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(", body[k:])
+                            if m_call:
+                                fn_called = m_call.group(1)
+                                if fn_called not in dom_and_builtin_methods:
+                                    line_no = base_line + body.count("\n", 0, st)
+                                    this_calls_to_check.append((mod_name, fn_called, fname, line_no))
+                        continue
+                    k += 1
+
+        # Собираем внешние присваивания `Mod.prop = ...` / `window.Mod.prop = ...`
+        for stripped in stripped_by_file.values():
+            for mod_name in defined_keys_by_mod:
+                for ext_m in re.finditer(
+                        rf"\b(?:window\.)?{re.escape(mod_name)}\.([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=(?!=)",
+                        stripped,
+                ):
+                    defined_keys_by_mod[mod_name].add(ext_m.group(1))
+
+        missing_this_errors = []
+        for mod_name, fn_called, fname, line_no in this_calls_to_check:
+            if fn_called not in defined_keys_by_mod.get(mod_name, set()):
+                missing_this_errors.append(
+                    f"{fname}:{line_no}: вызов несуществующего метода 'this.{fn_called}()' в модуле window.{mod_name}"
+                )
+
+        return duplicate_key_errors, missing_this_errors
+
     def test_frontend_js_contracts_and_no_duplicate_methods(self) -> None:
         """
         Автоматическое тестирование JavaScript-фронтенда:
@@ -553,30 +869,24 @@ class TestDialectsAndUiContracts(unittest.TestCase):
         root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         index_html_path = os.path.join(root_dir, "static", "index.html")
         det_js_path = os.path.join(root_dir, "static", "js", "graph", "graph_detective.js")
-        graph_tab_js_path = os.path.join(root_dir, "static", "js", "graph", "graph_tab.js")
-        app_js_path = os.path.join(root_dir, "static", "js", "core", "app_core.js")
-        diff_js_path = os.path.join(root_dir, "static", "js", "tabs", "diff_tab.js")
-        ed_js_path = os.path.join(root_dir, "static", "js", "tabs", "editor_tab.js")
-        insp_js_path = os.path.join(root_dir, "static", "js", "tabs", "inspector_tab.js")
-        mock_js_path = os.path.join(root_dir, "static", "js", "tabs", "mock_gen_modal.js")
-        rev_js_path = os.path.join(root_dir, "static", "js", "tabs", "mock_reverse_review.js")
+        static_js_dir = os.path.join(root_dir, "static", "js")
+
+        js_files = []
+        for walk_root, _, walk_names in os.walk(static_js_dir):
+            for fn in sorted(walk_names):
+                if fn.endswith(".js"):
+                    js_files.append(os.path.join(walk_root, fn))
+        js_files.sort()
+        self.assertTrue(len(js_files) >= 10, "Ожидались все JS-модули из static/js/")
 
         node_bin = shutil.which("node")
-        js_files = (
-            app_js_path,
-            ed_js_path,
-            diff_js_path,
-            insp_js_path,
-            det_js_path,
-            graph_tab_js_path,
-            mock_js_path,
-            rev_js_path,
-        )
+        js_files_map = {}
 
         for js_path in js_files:
-            fname = os.path.basename(js_path)
+            fname = os.path.relpath(js_path, root_dir)
             with open(js_path, "r", encoding="utf-8") as f:
                 js_code = f.read()
+            js_files_map[fname] = js_code
 
             # 1. Проверка через реальный движок V8 (node --check), если Node.js установлен в системе
             if node_bin:
@@ -620,6 +930,19 @@ class TestDialectsAndUiContracts(unittest.TestCase):
                 [],
                 f"Найдены ошибки скобок/синтаксиса JS в файле {fname}:\n" + "\n".join(syntax_errs),
             )
+
+        # 5. Кросс-файловый аудит объектов window.<Mod>: дубли ключей/методов и вызовы несуществующих this.method()
+        dup_key_errs, missing_this_errs = self._audit_js_module_objects(js_files_map)
+        self.assertEqual(
+            dup_key_errs,
+            [],
+            "Найдены дублирующиеся ключи/методы в JS-модулях:\n  " + "\n  ".join(dup_key_errs),
+        )
+        self.assertEqual(
+            missing_this_errs,
+            [],
+            "Найдены вызовы несуществующих методов this.*() в JS-модулях:\n  " + "\n  ".join(missing_this_errs),
+        )
 
         with open(index_html_path, "r", encoding="utf-8") as f:
             html_txt = f.read()

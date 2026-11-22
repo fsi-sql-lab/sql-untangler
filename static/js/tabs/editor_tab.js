@@ -22,8 +22,6 @@ window.EditorTab = {
   prettyLayoutMode: localStorage.getItem("sqlu_pretty_mode") || "layered",
   prettyTopoSort: localStorage.getItem("sqlu_pretty_topo") !== "0",
   prettySectionHeaders: localStorage.getItem("sqlu_pretty_headers") === "1",
-  _lastTypingPushTs: 0,
-  _syncTimer: null,
   _isTypingDirty: false,
   SYNTAX_DEBOUNCE_MS: 1100,
 
