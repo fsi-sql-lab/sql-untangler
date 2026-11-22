@@ -11,6 +11,8 @@ window.GraphTab = {
   collapsedClusters: {},
   showAuditHighlights: true,
   focusedSubgraphNodeId: null,
+  _isDraggingPred: false,
+  _isCopyDrag: false,
 
   _isValidGraphState(res) {
     return Boolean(
@@ -685,6 +687,9 @@ window.GraphTab = {
       (isCulprit ? " culprit-highlight" : isAuditOnly ? " audit-warn-highlight" : "") +
       (isDisabled ? " pred-disabled" : "");
     pill.draggable = true;
+    pill.title = window.I18n
+      ? I18n.trText("Перетащите для переноса в другой узел или зону; удерживайте Ctrl (Alt на macOS) для копирования без удаления")
+      : "Перетащите для переноса в другой узел или зону; удерживайте Ctrl (Alt на macOS) для копирования без удаления";
 
     const movedTag = isMoved ? `<span class="moved-tag">✨ изм.</span>` : "";
     const culpritTag = isCulprit
@@ -720,13 +725,22 @@ window.GraphTab = {
     pill.addEventListener("dragstart", async (e) => {
       e.stopPropagation();
       this.hidePredHistoryTooltip();
-      e.dataTransfer.setData("text/plain", pred.pred_id);
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "copyMove";
+        e.dataTransfer.setData("text/plain", pred.pred_id);
+      }
+      this._isDraggingPred = true;
+      this._isCopyDrag = Boolean(e.ctrlKey || e.altKey);
       const evalMap = await App.apiPost("/api/eval_drop", { pred_id: pred.pred_id });
-      if (evalMap && !evalMap.error) {
+      if (evalMap && !evalMap.error && this._isDraggingPred) {
         this.highlightDropZones(evalMap);
       }
     });
-    pill.addEventListener("dragend", () => this.clearDropZones());
+    pill.addEventListener("dragend", () => {
+      this._isDraggingPred = false;
+      this._isCopyDrag = false;
+      this.clearDropZones();
+    });
     return pill;
   },
 
@@ -829,16 +843,57 @@ window.GraphTab = {
     this._applyGraphStateResponse(res, { showLastLog: true });
   },
 
+  _updateDropZoneCopyVisual(zoneEl, isCopy, leaving = false) {
+    const vEl = zoneEl.querySelector(".zone-verdict");
+    const isActionable =
+      zoneEl.classList.contains("drop-allowed") ||
+      zoneEl.classList.contains("drop-warning");
+    if (!isActionable || leaving || !isCopy) {
+      zoneEl.classList.remove("drop-copy-mode");
+      zoneEl.style.outline = "";
+      if (vEl && vEl.dataset.baseReason !== undefined) {
+        vEl.innerText = vEl.dataset.baseReason;
+      }
+      return;
+    }
+    zoneEl.classList.add("drop-copy-mode");
+    zoneEl.style.outline = "2px solid var(--accent)";
+    if (vEl && vEl.dataset.baseReason) {
+      const copyPrefix = window.I18n
+        ? I18n.trText("📋 Копирование (Ctrl/Alt): ")
+        : "📋 Копирование (Ctrl/Alt): ";
+      vEl.innerText = copyPrefix + vEl.dataset.baseReason;
+    }
+  },
+
   bindDropZone(zoneEl) {
-    zoneEl.addEventListener("dragover", (e) => e.preventDefault());
+    zoneEl.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      const isCopy = Boolean(e.ctrlKey || e.altKey);
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = isCopy ? "copy" : "move";
+      }
+      this._isCopyDrag = isCopy;
+      this._updateDropZoneCopyVisual(zoneEl, isCopy);
+    });
+    zoneEl.addEventListener("dragleave", () => {
+      this._updateDropZoneCopyVisual(zoneEl, false, true);
+    });
     zoneEl.addEventListener("drop", async (e) => {
       e.preventDefault();
       e.stopPropagation();
       const predId = e.dataTransfer.getData("text/plain");
       const targetZone = zoneEl.dataset.zoneKey;
+      const copyMode = Boolean(e.ctrlKey || e.altKey);
+      this._isDraggingPred = false;
+      this._isCopyDrag = false;
       this.clearDropZones();
       if (!predId || !targetZone) return;
-      const res = await App.apiPost("/api/move_predicate", { pred_id: predId, target_zone: targetZone });
+      const res = await App.apiPost("/api/move_predicate", {
+        pred_id: predId,
+        target_zone: targetZone,
+        copy_mode: copyMode,
+      });
       this._applyGraphStateResponse(res, {
         selectedNodeId: targetZone.split("|")[0],
         showLastLog: true,
@@ -850,20 +905,32 @@ window.GraphTab = {
     document.querySelectorAll(".drop-zone").forEach((el) => {
       const info = evalMap[el.dataset.zoneKey];
       const vEl = el.querySelector(".zone-verdict");
-      el.classList.remove("drop-allowed", "drop-warning", "drop-forbidden");
-      if (!info || info.status === "SAME") return;
+      el.classList.remove("drop-allowed", "drop-warning", "drop-forbidden", "drop-copy-mode");
+      el.style.outline = "";
+      if (!info || info.status === "SAME") {
+        if (vEl) delete vEl.dataset.baseReason;
+        return;
+      }
       if (info.status === "ALLOWED") el.classList.add("drop-allowed");
       if (info.status === "WARNING") el.classList.add("drop-warning");
       if (info.status === "FORBIDDEN") el.classList.add("drop-forbidden");
-      if (vEl) vEl.innerText = info.reason;
+      if (vEl) {
+        const reasonTxt = window.I18n ? I18n.trText(info.reason) : info.reason;
+        vEl.dataset.baseReason = reasonTxt;
+        vEl.innerText = reasonTxt;
+      }
     });
   },
 
   clearDropZones() {
     document.querySelectorAll(".drop-zone").forEach((el) => {
-      el.classList.remove("drop-allowed", "drop-warning", "drop-forbidden");
+      el.classList.remove("drop-allowed", "drop-warning", "drop-forbidden", "drop-copy-mode");
+      el.style.outline = "";
       const vEl = el.querySelector(".zone-verdict");
-      if (vEl) vEl.innerText = "";
+      if (vEl) {
+        vEl.innerText = "";
+        delete vEl.dataset.baseReason;
+      }
     });
   },
 

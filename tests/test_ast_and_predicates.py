@@ -469,5 +469,77 @@ class TestAstAndPredicates(unittest.TestCase):
         z_agg = self.eng.evaluate_all_drop_zones("mart_grp|HAVING|0")
         self.assertEqual(z_agg["mart_grp|WHERE"]["status"], "FORBIDDEN")
 
+    def test_copy_predicate_ctrl_drag_duplicate_guard_and_undo(self) -> None:
+        """
+        Проверка Ctrl + Drag (copy_mode=True):
+        1) Pushdown-копирование в CTE сохраняет оригинал и переписывает формулу в цели; повторное копирование блокирует дубль; Undo откатывает чисто.
+        2) Копирование в стейджинг (sandbox) сохраняет оригинал в CTE, режет стейджинг, блокирует дубль и откатывается по Undo.
+        3) Копирование внутри узла (WHERE -> JOIN ON) и Pullup с автопробросом колонки сохраняют исходник и не плодят дубли.
+        """
+        # 1. Pushdown-копирование: c.double_amount > 200 -> cte_clean (o.amount * 2 > 200)
+        st_push = self.eng.move_predicate("mart_sales|WHERE|0", "mart_sales::cte::cte_clean|WHERE", copy_mode=True)
+        mart_where_sqls = [p["sql"] for p in st_push["nodes"]["mart_sales"]["where_preds"]]
+        cte_where_sqls = [p["sql"] for p in st_push["nodes"]["mart_sales::cte::cte_clean"]["where_preds"]]
+        self.assertTrue(any("double_amount" in s for s in mart_where_sqls),
+                        "Исходный предикат должен остаться в mart_sales!")
+        self.assertTrue(any("o.amount * 2" in s and "200" in s for s in cte_where_sqls))
+        self.assertIn("Копирование", st_push["graph_history"][0]["description"])
+
+        # Защита от дубля при повторном копировании в тот же слот
+        hist_len_before = len(self.eng.graph_history)
+        st_dup = self.eng.move_predicate("mart_sales|WHERE|0", "mart_sales::cte::cte_clean|WHERE", copy_mode=True)
+        self.assertTrue(st_dup.get("duplicate_skipped"))
+        self.assertIn("уже присутствует", st_dup["last_log"])
+        self.assertEqual(
+            len(st_dup["nodes"]["mart_sales::cte::cte_clean"]["where_preds"]),
+            len(cte_where_sqls),
+            "Повторное копирование не должно добавлять дубликат в WHERE!",
+        )
+        self.assertEqual(len(self.eng.graph_history), hist_len_before)
+
+        # Undo полностью откатывает копирование к baseline
+        st_undo = self.eng.undo_graph_action()
+        self.assertEqual(st_undo["queries"], st_undo["baseline_queries"])
+
+        # 2. Копирование в стейджинг (raw_orders) + защита от дубля + Undo
+        st_stg = self.eng.move_predicate("mart_sales::cte::cte_clean|WHERE|0", "raw_orders|WHERE", copy_mode=True)
+        self.assertEqual(len(st_stg["nodes"]["mart_sales::cte::cte_clean"]["where_preds"]), 1)
+        self.assertEqual(self.eng.staging_filters.get("raw_orders"), ["is_deleted = 0"])
+        self.assertEqual(st_stg["execution"]["raw_orders"]["count"], 3)
+
+        st_stg_dup = self.eng.move_predicate("mart_sales::cte::cte_clean|WHERE|0", "raw_orders|WHERE", copy_mode=True)
+        self.assertTrue(st_stg_dup.get("duplicate_skipped"))
+        self.assertEqual(len(self.eng.staging_filters.get("raw_orders", [])), 1)
+
+        st_stg_undo = self.eng.undo_graph_action()
+        self.assertFalse(self.eng.staging_filters.get("raw_orders"))
+        self.assertEqual(st_stg_undo["execution"]["raw_orders"]["count"], 4)
+
+        # 3. Копирование внутри узла (WHERE -> JOIN_0) + защита от дубля
+        st_same = self.eng.move_predicate("mart_sales|WHERE|1", "mart_sales|JOIN_0", copy_mode=True)
+        self.assertEqual(len(st_same["nodes"]["mart_sales"]["where_preds"]), 2)
+        join0_preds = [p["sql"] for p in st_same["nodes"]["mart_sales"]["joins"][0]["on_preds"]]
+        self.assertTrue(any("is_active" in s for s in join0_preds))
+
+        st_same_dup = self.eng.move_predicate("mart_sales|WHERE|1", "mart_sales|JOIN_0", copy_mode=True)
+        self.assertTrue(st_same_dup.get("duplicate_skipped"))
+        self.assertEqual(len(st_same_dup["nodes"]["mart_sales"]["joins"][0]["on_preds"]), len(join0_preds))
+
+        self.eng.undo_graph_action()
+
+        # 4. Pullup-копирование из CTE в родителя с автопробросом колонки + защита от дубля + Undo
+        st_pull = self.eng.move_predicate("mart_sales::cte::cte_clean|WHERE|0", "mart_sales|WHERE", copy_mode=True)
+        self.assertEqual(len(st_pull["nodes"]["mart_sales::cte::cte_clean"]["where_preds"]), 1)
+        mart_after_pull = [p["sql"] for p in st_pull["nodes"]["mart_sales"]["where_preds"]]
+        self.assertTrue(any("c.is_deleted = 0" in s for s in mart_after_pull))
+        self.assertIn("is_deleted", st_pull["queries"]["mart_sales"].lower())
+
+        st_pull_dup = self.eng.move_predicate("mart_sales::cte::cte_clean|WHERE|0", "mart_sales|WHERE", copy_mode=True)
+        self.assertTrue(st_pull_dup.get("duplicate_skipped"))
+        self.assertEqual(len(st_pull_dup["nodes"]["mart_sales"]["where_preds"]), len(mart_after_pull))
+
+        st_pull_undo = self.eng.undo_graph_action()
+        self.assertEqual(st_pull_undo["queries"], st_pull_undo["baseline_queries"])
+
 if __name__ == "__main__":
     unittest.main()

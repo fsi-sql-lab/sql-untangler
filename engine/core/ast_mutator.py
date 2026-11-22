@@ -3,8 +3,8 @@
 """
 Модуль мутаций AST для SQLUntangler (ASTMutatorMixin):
 - Ручная правка кода узла, добавление/удаление/редактирование предикатов WHERE/JOIN/HAVING и полей SELECT
-- Межузловой перенос условий (Pushdown / Pullup / Фильтры стейджинга)
-- Страховка эквивалентности в DuckDB при Drag & Drop предикатов (сравнение числа строк и данных до/после переноса)
+- Межузловой перенос и копирование условий (Pushdown / Pullup / Фильтры стейджинга / Ctrl+Drag)
+- Страховка эквивалентности в DuckDB при Drag & Drop предикатов (сравнение числа строк и данных до/после)
 - Чистая мемоизация форматирования AST (_FORMAT_AST_CACHE) и пакетная скрутка/раскрутка секций WITH (CTE).
 """
 
@@ -20,7 +20,6 @@ from engine.core.predicate_rules import (
     rewrite_for_pushdown,
     split_and,
 )
-
 from engine.core.script_parser import get_full_table_name
 
 _FORMAT_AST_CACHE: Dict[Tuple[Any, ...], str] = {}
@@ -293,7 +292,61 @@ class ASTMutatorMixin:
     def evaluate_all_drop_zones(self, pred_id: str) -> Dict[str, Dict[str, str]]:
         return evaluate_drop_zones_for_predicate(self, pred_id, self.build_graph_state())
 
-    def move_predicate(self, pred_id: str, target_zone_key: str) -> Dict[str, Any]:
+    @staticmethod
+    def _pred_exists_in_expr_list(
+        existing_preds: List[exp.Expression], candidate: exp.Expression, dialect: str
+    ) -> bool:
+        from engine.formatter.ast_guard import _compare_ast_nodes
+
+        for ex_p in existing_preds:
+            if _compare_ast_nodes(ex_p, candidate, dialect) is None:
+                return True
+        return False
+
+    def _get_select_zone_preds(self, sel: exp.Select, zone: str) -> List[exp.Expression]:
+        if zone in ("WHERE", "HAVING"):
+            clause = sel.args.get(zone.lower())
+            return split_and(clause.this if clause else None)
+        if zone.startswith("JOIN_"):
+            j_idx = int(zone.split("_")[1])
+            joins = sel.args.get("joins") or []
+            if 0 <= j_idx < len(joins):
+                return [p for p in split_and(joins[j_idx].args.get("on")) if not isinstance(p, exp.Boolean)]
+        return []
+
+    def _make_duplicate_pred_response(
+        self, state_before: Dict[str, Any], pred_sql: str, dst_nid: str, dst_z: str
+    ) -> Dict[str, Any]:
+        msg = f"ℹ️ Условие [{pred_sql}] уже присутствует в {dst_nid} ({dst_z}) — дубликат не добавлен."
+        self.last_action_log = msg
+        state_before["last_log"] = msg
+        state_before["duplicate_skipped"] = True
+        return state_before
+
+    def _compute_duckdb_diff_warnings(
+        self, exec_before: Dict[str, Any], exec_after: Dict[str, Any]
+    ) -> List[str]:
+        diff_warnings: List[str] = []
+        for m_tbl in self.queries.keys():
+            b_ex = exec_before.get(m_tbl) or {}
+            a_ex = exec_after.get(m_tbl) or {}
+            b_cnt, a_cnt = b_ex.get("count"), a_ex.get("count")
+            if b_cnt is not None and a_cnt is not None and b_cnt != a_cnt:
+                diff_warnings.append(f"в '{m_tbl}' число строк изменилось ({b_cnt} ➔ {a_cnt} стр.)")
+            elif b_cnt and a_cnt and b_ex.get("rows") != a_ex.get("rows"):
+                b_rows, a_rows = b_ex.get("rows") or [], a_ex.get("rows") or []
+                if b_rows and a_rows:
+                    common_k = sorted(set(b_rows[0].keys()) & set(a_rows[0].keys()))
+                    row_sort_key = lambda d: tuple(str(d.get(k)) for k in common_k)
+                    b_proj = sorted([{k: r.get(k) for k in common_k} for r in b_rows], key=row_sort_key)
+                    a_proj = sorted([{k: r.get(k) for k in common_k} for r in a_rows], key=row_sort_key)
+                    if b_proj != a_proj:
+                        diff_warnings.append(f"в '{m_tbl}' изменился состав строк при том же количестве ({a_cnt} стр.)")
+        return diff_warnings
+
+    def move_predicate(
+        self, pred_id: str, target_zone_key: str, copy_mode: bool = False
+    ) -> Dict[str, Any]:
         ensure_engine_format_ast_cached(self)
         state_before = self.build_graph_state()
         verdict = evaluate_drop_zones_for_predicate(self, pred_id, state_before).get(target_zone_key)
@@ -308,7 +361,11 @@ class ASTMutatorMixin:
         dst_is_stg = dst_nid not in self.queries and "::cte::" not in dst_nid
 
         if src_is_stg:
-            old_sql = self.staging_filters[src_nid].pop(int(src_i))
+            stg_list = self.staging_filters.get(src_nid, [])
+            idx_i = int(src_i)
+            if not (0 <= idx_i < len(stg_list)):
+                raise ValueError("Фильтр стейджинга не найден.")
+            old_sql = stg_list[idx_i]
             moved = sqlglot.parse_one(old_sql, read=self.dialect)
             dst_o, dst_c = self.parse_node_id(dst_nid)
             dst_root = sqlglot.parse_one(self.queries[dst_o], read=self.dialect)
@@ -317,23 +374,51 @@ class ASTMutatorMixin:
             p_al = next((al for al, m in d_als.items() if m["table"] == src_nid), src_nid)
             for col in moved.find_all(exp.Column):
                 col.set("table", exp.to_identifier(p_al))
-            self._append_predicate_expr(dst_sel, dst_z, moved)
             new_sql = moved.sql(self.dialect)
-            self.queries[dst_o] = self._format_ast(dst_root)
+
+            is_dup = self._pred_exists_in_expr_list(
+                self._get_select_zone_preds(dst_sel, dst_z), moved, self.dialect
+            )
+            if is_dup and copy_mode:
+                return self._make_duplicate_pred_response(state_before, new_sql, dst_nid, dst_z)
+
+            if not copy_mode:
+                stg_list.pop(idx_i)
+            if not is_dup:
+                self._append_predicate_expr(dst_sel, dst_z, moved)
+                self.queries[dst_o] = self._format_ast(dst_root)
+
+            step_verb = "📋 Скопировано в" if copy_mode else "➔ В"
             self.pred_lineage[f"{dst_nid}|{new_sql}"] = [
                 f"Из стейджинга {src_nid}: {old_sql}",
-                f"➔ В {dst_nid} ({dst_z}): {new_sql}",
+                f"{step_verb} {dst_nid} ({dst_z}): {new_sql}",
             ]
-            self._record_graph_action(f"Вынос фильтра из стейджинга {src_nid} в {dst_nid}: [{new_sql}]", snap)
-            self.last_action_log = f"✨ Фильтр вынесен из стейджинга в '{dst_nid}': [{new_sql}]"
+            action_prefix = "Копирование фильтра из стейджинга" if copy_mode else "Вынос фильтра из стейджинга"
+            self._record_graph_action(f"{action_prefix} {src_nid} в {dst_nid}: [{new_sql}]", snap)
+            self.last_action_log = (
+                f"📋 Фильтр скопирован из стейджинга в '{dst_nid}': [{new_sql}]"
+                if copy_mode
+                else f"✨ Фильтр вынесен из стейджинга в '{dst_nid}': [{new_sql}]"
+            )
             return self.build_graph_state()
 
         src_o, src_c = self.parse_node_id(src_nid)
         root_ast = sqlglot.parse_one(self.queries[src_o], read=self.dialect)
         src_sel = self._find_select_in_ast(root_ast, src_c)
-        moved = self._pop_predicate_expr(src_sel, src_z, int(src_i))
+        if copy_mode:
+            found_expr = self.get_predicate_expr(src_sel, src_z, int(src_i))
+            if found_expr is None:
+                raise ValueError("Условие не найдено.")
+            moved = found_expr.copy()
+        else:
+            moved = self._pop_predicate_expr(src_sel, src_z, int(src_i))
+
         old_sql = moved.sql(self.dialect)
-        prev_hist = list(self.pred_lineage.pop(f"{src_nid}|{old_sql}", []))
+        prev_hist = list(
+            self.pred_lineage.get(f"{src_nid}|{old_sql}", [])
+            if copy_mode
+            else self.pred_lineage.pop(f"{src_nid}|{old_sql}", [])
+        )
         if not prev_hist:
             prev_hist.append(f"Исходно в {src_nid} ({src_z}): {old_sql}")
 
@@ -342,60 +427,109 @@ class ASTMutatorMixin:
             for col in clean_moved.find_all(exp.Column):
                 col.set("table", None)
             new_sql = clean_moved.sql(self.dialect)
-            self.queries[src_o] = self._format_ast(root_ast)
-            self.staging_filters.setdefault(dst_nid, []).append(new_sql)
-            prev_hist.append(f"➔ В стейджинг {dst_nid} (только песочница): {new_sql}")
+
+            existing_stg_exprs: List[exp.Expression] = []
+            for raw_s in self.staging_filters.get(dst_nid, []):
+                try:
+                    existing_stg_exprs.append(sqlglot.parse_one(raw_s, read=self.dialect))
+                except Exception:
+                    pass
+            is_dup = self._pred_exists_in_expr_list(existing_stg_exprs, clean_moved, self.dialect)
+            if is_dup and copy_mode:
+                return self._make_duplicate_pred_response(state_before, new_sql, dst_nid, dst_z)
+
+            if not copy_mode:
+                self.queries[src_o] = self._format_ast(root_ast)
+            if not is_dup:
+                self.staging_filters.setdefault(dst_nid, []).append(new_sql)
+
+            step_verb = "📋 Скопировано в стейджинг" if copy_mode else "➔ В стейджинг"
+            prev_hist.append(f"{step_verb} {dst_nid} (только песочница): {new_sql}")
             self.pred_lineage[f"{dst_nid}|{new_sql}"] = prev_hist
-            self._record_graph_action(f"Перенос в стейджинг {dst_nid}: [{new_sql}]", snap)
-            self.last_action_log = f"🧪 Условие перенесено на стейджинг '{dst_nid}' (в финальный скрипт не идёт)."
-            return self.build_graph_state()
+
+            action_msg = (
+                f"Копирование в стейджинг {dst_nid}: [{new_sql}]"
+                if copy_mode
+                else f"Перенос в стейджинг {dst_nid}: [{new_sql}]"
+            )
+            state_after = self.build_graph_state()
+            diff_warnings = self._compute_duckdb_diff_warnings(exec_before, state_after.get("execution") or {})
+            if diff_warnings:
+                action_msg += f" ⚠️ ВНИМАНИЕ (проверка DuckDB): {', '.join(diff_warnings)}!"
+                op_lbl = "Копирование" if copy_mode else "Перенос"
+                self.last_action_log = (
+                    f"⚠️ {op_lbl} в стейджинг '{dst_nid}' изменило результат на данных: "
+                    f"{', '.join(diff_warnings)}! (Нажмите ↩️ Undo для отката)"
+                )
+            else:
+                self.last_action_log = (
+                    f"🧪 Условие скопировано на стейджинг '{dst_nid}' (в финальный скрипт не идёт)."
+                    if copy_mode
+                    else f"🧪 Условие перенесено на стейджинг '{dst_nid}' (в финальный скрипт не идёт)."
+                )
+            self._record_graph_action(action_msg, snap)
+            state_after["graph_history"] = [
+                {"step": h["step"], "time": h["time"], "description": h["description"]}
+                for h in reversed(self.graph_history)
+            ]
+            state_after["last_log"] = self.last_action_log
+            return state_after
 
         dst_o, dst_c = self.parse_node_id(dst_nid)
         if src_nid == dst_nid:
-            self._append_predicate_expr(src_sel, dst_z, moved)
             new_sql = moved.sql(self.dialect)
+            is_dup = self._pred_exists_in_expr_list(
+                self._get_select_zone_preds(src_sel, dst_z), moved, self.dialect
+            )
+            if is_dup and copy_mode:
+                return self._make_duplicate_pred_response(state_before, new_sql, dst_nid, dst_z)
+            if not is_dup:
+                self._append_predicate_expr(src_sel, dst_z, moved)
             self.queries[src_o] = self._format_ast(root_ast)
         elif dst_o == src_o:
             dst_sel = self._find_select_in_ast(root_ast, dst_c)
-            new_sql = self._apply_cross_node_rewrite(src_nid, src_sel, dst_nid, dst_sel, dst_z, moved)
+            new_sql, is_dup, _ = self._apply_cross_node_rewrite(
+                src_nid, src_sel, dst_nid, dst_sel, dst_z, moved, copy_mode=copy_mode
+            )
+            if is_dup and copy_mode:
+                return self._make_duplicate_pred_response(state_before, new_sql, dst_nid, dst_z)
             self.queries[src_o] = self._format_ast(root_ast)
         else:
             dst_root = sqlglot.parse_one(self.queries[dst_o], read=self.dialect)
             dst_sel = self._find_select_in_ast(dst_root, dst_c)
-            new_sql = self._apply_cross_node_rewrite(src_nid, src_sel, dst_nid, dst_sel, dst_z, moved)
-            self.queries[src_o] = self._format_ast(root_ast)
-            self.queries[dst_o] = self._format_ast(dst_root)
+            new_sql, is_dup, src_mutated = self._apply_cross_node_rewrite(
+                src_nid, src_sel, dst_nid, dst_sel, dst_z, moved, copy_mode=copy_mode
+            )
+            if is_dup and copy_mode:
+                return self._make_duplicate_pred_response(state_before, new_sql, dst_nid, dst_z)
+            if not copy_mode or src_mutated:
+                self.queries[src_o] = self._format_ast(root_ast)
+            if not is_dup:
+                self.queries[dst_o] = self._format_ast(dst_root)
 
-        prev_hist.append(f"➔ В {dst_nid} ({dst_z}): {new_sql}")
+        step_verb = "📋 Скопировано в" if copy_mode else "➔ В"
+        prev_hist.append(f"{step_verb} {dst_nid} ({dst_z}): {new_sql}")
         self.pred_lineage[f"{dst_nid}|{new_sql}"] = prev_hist
-        action_msg = f"Перенос из {src_nid} ({src_z}): [{old_sql}] ➔ в {dst_nid} ({dst_z}): [{new_sql}]"
+        action_verb = "Копирование из" if copy_mode else "Перенос из"
+        action_msg = f"{action_verb} {src_nid} ({src_z}): [{old_sql}] ➔ в {dst_nid} ({dst_z}): [{new_sql}]"
 
         state_after = self.build_graph_state()
-        exec_after = state_after.get("execution") or {}
-
-        diff_warnings: List[str] = []
-        for m_tbl in self.queries.keys():
-            b_ex = exec_before.get(m_tbl) or {}
-            a_ex = exec_after.get(m_tbl) or {}
-            b_cnt, a_cnt = b_ex.get("count"), a_ex.get("count")
-            if b_cnt is not None and a_cnt is not None and b_cnt != a_cnt:
-                diff_warnings.append(f"в '{m_tbl}' число строк изменилось ({b_cnt} ➔ {a_cnt} стр.)")
-            elif b_cnt and a_cnt and b_ex.get("rows") != a_ex.get("rows"):
-                b_rows, a_rows = b_ex.get("rows") or [], a_ex.get("rows") or []
-                if b_rows and a_rows:
-                    common_k = sorted(set(b_rows[0].keys()) & set(a_rows[0].keys()))
-                    row_sort_key = lambda d: tuple(str(d.get(k)) for k in common_k)
-                    b_proj = sorted(([{k: r.get(k) for k in common_k} for r in b_rows]), key=row_sort_key)
-                    a_proj = sorted(([{k: r.get(k) for k in common_k} for r in a_rows]), key=row_sort_key)
-                    if b_proj != a_proj:
-                        diff_warnings.append(f"в '{m_tbl}' изменился состав строк при том же количестве ({a_cnt} стр.)")
+        diff_warnings = self._compute_duckdb_diff_warnings(exec_before, state_after.get("execution") or {})
 
         if diff_warnings:
             warn_note = f" ⚠️ ВНИМАНИЕ (проверка DuckDB): {', '.join(diff_warnings)}!"
             action_msg += warn_note
-            self.last_action_log = f"⚠️ Перенос изменил результат на данных: {', '.join(diff_warnings)}! (Нажмите ↩️ Undo для отката)"
+            self.last_action_log = (
+                f"⚠️ Копирование изменило результат на данных: {', '.join(diff_warnings)}! (Нажмите ↩️ Undo для отката)"
+                if copy_mode
+                else f"⚠️ Перенос изменил результат на данных: {', '.join(diff_warnings)}! (Нажмите ↩️ Undo для отката)"
+            )
         else:
-            self.last_action_log = f"✅ Эквивалентный перенос (данные 1 в 1): {action_msg}"
+            self.last_action_log = (
+                f"📋 Эквивалентное копирование (данные 1 в 1): {action_msg}"
+                if copy_mode
+                else f"✅ Эквивалентный перенос (данные 1 в 1): {action_msg}"
+            )
 
         self._record_graph_action(action_msg, snap)
         state_after["graph_history"] = [
@@ -406,32 +540,51 @@ class ASTMutatorMixin:
         return state_after
 
     def _apply_cross_node_rewrite(
-        self, s_nid: str, s_sel: exp.Select, d_nid: str, d_sel: exp.Select, d_z: str, moved: exp.Expression
-    ) -> str:
+        self,
+        s_nid: str,
+        s_sel: exp.Select,
+        d_nid: str,
+        d_sel: exp.Select,
+        d_z: str,
+        moved: exp.Expression,
+        copy_mode: bool = False,
+    ) -> Tuple[str, bool, bool]:
         s_als = extract_alias_map(s_sel)
         d_short = d_nid.split("::cte::")[-1]
         if any(m["table"] == d_short for m in s_als.values()):
             rewritten, auto_c = rewrite_for_pushdown(moved, d_sel)
-            self._append_predicate_expr(d_sel, d_z or auto_c, rewritten)
-            still_used = {c.name.lower() for c in s_sel.find_all(exp.Column)}
-            moved_cols = {c.name.lower() for c in moved.find_all(exp.Column)}
-            auto_set = self.auto_added_cols.get(d_nid, set())
-            to_clean = (moved_cols & auto_set) - still_used
-            if to_clean:
-                kept = [p for p in d_sel.expressions if p.alias_or_name.lower() not in to_clean]
-                if kept:
-                    d_sel.set("expressions", kept)
-                auto_set -= to_clean
-            return rewritten.sql(self.dialect)
+            target_z = d_z or auto_c
+            new_sql = rewritten.sql(self.dialect)
+            if self._pred_exists_in_expr_list(
+                self._get_select_zone_preds(d_sel, target_z), rewritten, self.dialect
+            ):
+                return new_sql, True, False
+            self._append_predicate_expr(d_sel, target_z, rewritten)
+            if not copy_mode:
+                still_used = {c.name.lower() for c in s_sel.find_all(exp.Column)}
+                moved_cols = {c.name.lower() for c in moved.find_all(exp.Column)}
+                auto_set = self.auto_added_cols.get(d_nid, set())
+                to_clean = (moved_cols & auto_set) - still_used
+                if to_clean:
+                    kept = [p for p in d_sel.expressions if p.alias_or_name.lower() not in to_clean]
+                    if kept:
+                        d_sel.set("expressions", kept)
+                    auto_set -= to_clean
+            return new_sql, False, False
         else:
             d_als = extract_alias_map(d_sel)
             s_short = s_nid.split("::cte::")[-1]
             p_al = next((al for al, m in d_als.items() if m["table"] == s_short), s_short)
+            preview_rewritten, _ = rewrite_for_pullup(moved, s_sel, p_al, mutate_child_select=False)
+            if self._pred_exists_in_expr_list(
+                self._get_select_zone_preds(d_sel, d_z), preview_rewritten, self.dialect
+            ):
+                return preview_rewritten.sql(self.dialect), True, False
             rewritten, added = rewrite_for_pullup(moved, s_sel, p_al, mutate_child_select=True)
             if added:
                 self.auto_added_cols.setdefault(s_nid, set()).update(c.lower() for c in added)
             self._append_predicate_expr(d_sel, d_z, rewritten)
-            return rewritten.sql(self.dialect)
+            return rewritten.sql(self.dialect), False, bool(added)
 
     def get_predicate_expr(self, sel: exp.Select, zone: str, idx: int) -> Optional[exp.Expression]:
         if zone in ("WHERE", "HAVING"):
@@ -496,7 +649,7 @@ class ASTMutatorMixin:
 
     @staticmethod
     def _rename_table_refs_in_ast(
-            expr_node: exp.Expression, old_name: str, new_name: str
+        expr_node: exp.Expression, old_name: str, new_name: str
     ) -> None:
         """
         Переименовывает ссылки на таблицу old_name -> new_name внутри AST.
@@ -523,7 +676,7 @@ class ASTMutatorMixin:
 
     @staticmethod
     def _alloc_unique_cte_table_name(
-            owner_prefix: str, base_name: str, occupied: Set[str]
+        owner_prefix: str, base_name: str, occupied: Set[str]
     ) -> str:
         clean_owner = owner_prefix.split(".")[-1].lower()
         cand = f"{clean_owner}_{base_name.lower()}"
@@ -533,7 +686,6 @@ class ASTMutatorMixin:
         while f"{cand}_{seq}" in occupied:
             seq += 1
         return f"{cand}_{seq}"
-
 
     @staticmethod
     def _is_trivial_unrolled_union_branch(
@@ -684,7 +836,6 @@ class ASTMutatorMixin:
         self.last_action_log = f"🔀 {len(branches)} ветки UNION в '{node_id}' вынесены в отдельные управляемые CTE на графе!"
         return self.build_graph_state()
 
-
     def unroll_cte(self, owner_table: str, cte_name: str, record_undo: bool = True) -> Dict[str, Any]:
         ensure_engine_format_ast_cached(self)
         snap = self._take_snapshot() if record_undo else None
@@ -734,7 +885,6 @@ class ASTMutatorMixin:
             self.queries[target_name] = fmt_sql
             unrolled_sql_by_name[target_name] = fmt_sql
 
-        # Обновляем саму таблицу-владельца ok
         rem_owner = [c for c in wc.expressions if c.alias_or_name.lower() not in unroll_set]
         if rem_owner:
             wc.set("expressions", self._topological_sort_ctes(rem_owner))
@@ -745,7 +895,6 @@ class ASTMutatorMixin:
             self._rename_table_refs_in_ast(ast, old_n, new_n)
         self.queries[ok] = self._format_ast(ast)
 
-        # Из других владельцев убираем только те CTE, чьё имя не конфликтовало И чей SQL 1-в-1 совпадает
         for q_owner in list(self.queries.keys()):
             if q_owner == ok or q_owner in unrolled_sql_by_name:
                 continue
@@ -758,9 +907,9 @@ class ASTMutatorMixin:
             for c in q_wc.expressions:
                 c_low = c.alias_or_name.lower()
                 if (
-                        c_low in unroll_set
-                        and c_low not in renamed_map
-                        and self._format_ast(c.this).strip() == unrolled_sql_by_name.get(c_low, "").strip()
+                    c_low in unroll_set
+                    and c_low not in renamed_map
+                    and self._format_ast(c.this).strip() == unrolled_sql_by_name.get(c_low, "").strip()
                 ):
                     removed_any = True
                 else:
@@ -786,15 +935,14 @@ class ASTMutatorMixin:
         self.last_action_log = f"📤 CTE '{', '.join(disp_names)}' вынесен в отдельную таблицу."
         return self.build_graph_state() if record_undo else {}
 
-
     def fold_table_into_cte(
-            self,
-            child_table: str,
-            parent_table: str,
-            record_undo: bool = True,
-            _parsed_cache: Optional[Dict[str, exp.Expression]] = None,
-            _defer_format: bool = False,
-            _target_parents: Optional[List[str]] = None,
+        self,
+        child_table: str,
+        parent_table: str,
+        record_undo: bool = True,
+        _parsed_cache: Optional[Dict[str, exp.Expression]] = None,
+        _defer_format: bool = False,
+        _target_parents: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         ensure_engine_format_ast_cached(self)
         snap = self._take_snapshot() if record_undo else None
@@ -862,8 +1010,8 @@ class ASTMutatorMixin:
                         self._rename_table_refs_in_ast(sc_copy.this, old_n, new_n)
                     sc_low = sc_copy.alias_or_name.lower()
                     if (
-                            sc_low in old_cte_sql_by_name
-                            and sc_copy.this.sql(self.dialect) != old_cte_sql_by_name[sc_low]
+                        sc_low in old_cte_sql_by_name
+                        and sc_copy.this.sql(self.dialect) != old_cte_sql_by_name[sc_low]
                     ):
                         new_sc_name = self._alloc_unique_cte_table_name(ck, sc_low, occupied_names)
                         occupied_names.add(new_sc_name)
@@ -1007,10 +1155,8 @@ class ASTMutatorMixin:
                     new_cte_tables[target_name] = fmt_sql
                     occupied_names.add(target_name)
                 elif existing_sql.strip() == fmt_sql.strip():
-                    # Полностью идентичный CTE из другой витрины — переиспользуем общую таблицу
                     target_name = u_name
                 else:
-                    # Разные определения CTE с одинаковым именем — выносим под уникальным именем
                     target_name = self._alloc_unique_cte_table_name(owner, u_name, occupied_names)
                     new_cte_tables[target_name] = fmt_sql
                     occupied_names.add(target_name)

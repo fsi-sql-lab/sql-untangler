@@ -287,4 +287,21 @@ window.I18nRegistry.registerPhrases([
   ["Вынесен CTE", "Unrolled CTE", "已展开 CTE"],
   ["Код SQL", "SQL Code", "SQL 代码"],
   ["История изменений графа", "Graph Transformation Log", "拓扑图变更历史"],
+
+  // --- Копирование предиката (Ctrl + Drag / Alt + Drag) ---
+  [
+    "Перетащите для переноса в другой узел или зону; удерживайте Ctrl (Alt на macOS) для копирования без удаления",
+    "Drag to move to another node or clause; hold Ctrl (Alt on macOS) to copy without removing",
+    "拖拽可移动至其他节点或子句；按住 Ctrl（macOS 按住 Alt）可复制而不删除原条件",
+  ],
+  ["📋 Копирование (Ctrl/Alt): ", "📋 Copy (Ctrl/Alt): ", "📋 复制 (Ctrl/Alt)："],
+  ["📋 Эквивалентное копирование (данные 1 в 1):", "📋 Equivalent copy (data matches 1-to-1):", "📋 等价复制（数据结果 100% 一致）："],
+  ["⚠️ Копирование изменило результат на данных:", "⚠️ Copy changed data results:", "⚠️ 复制改变了计算结果数据："],
+  ["Копирование из", "Copied from", "复制自"],
+  ["Копирование в стейджинг", "Copied to staging", "复制至源表"],
+  ["Копирование фильтра из стейджинга", "Copied filter from staging", "从源表复制过滤条件"],
+  ["📋 Фильтр скопирован из стейджинга в", "📋 Filter copied from staging to", "📋 过滤条件已从源表复制至"],
+  ["🧪 Условие скопировано на стейджинг", "🧪 Condition copied to staging", "🧪 条件已复制至源表"],
+  ["уже присутствует в", "is already present in", "已存在于"],
+  ["— дубликат не добавлен.", "— duplicate skipped.", "— 已跳过重复条件。"],
 ]);

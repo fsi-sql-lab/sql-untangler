@@ -314,7 +314,13 @@ class UntanglerRequestHandler(BaseHTTPRequestHandler):
             elif self.path == "/api/eval_drop":
                 self._send_json(ENGINE.evaluate_all_drop_zones(payload["pred_id"]))
             elif self.path == "/api/move_predicate":
-                self._send_json(ENGINE.move_predicate(payload["pred_id"], payload["target_zone"]))
+                self._send_json(
+                    ENGINE.move_predicate(
+                        payload["pred_id"],
+                        payload["target_zone"],
+                        copy_mode=bool(payload.get("copy_mode", False)),
+                    )
+                )
             elif self.path == "/api/add_predicate":
                 self._send_json(ENGINE.add_predicate(payload["node_id"], payload["zone"], payload["cond_sql"]))
             elif self.path == "/api/update_predicate":
