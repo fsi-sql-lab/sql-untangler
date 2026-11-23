@@ -623,7 +623,10 @@ Object.assign(window.EditorTab, {
           return;
         }
         card.classList.add("dragging-card");
-        e.dataTransfer.setData("text/plain", String(item.idx));
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(item.idx));
+        }
       };
       card.ondragend = () => {
         card.classList.remove("dragging-card");
@@ -634,6 +637,7 @@ Object.assign(window.EditorTab, {
       card.ondragover = (e) => {
         e.preventDefault();
         if (this.isReadOnly) return;
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
         const rect = card.getBoundingClientRect();
         const isUpperHalf = e.clientY < rect.top + rect.height / 2;
         card.classList.toggle("drop-insert-before", isUpperHalf);
@@ -642,52 +646,56 @@ Object.assign(window.EditorTab, {
       card.ondragleave = () => {
         card.classList.remove("drop-insert-before", "drop-insert-after");
       };
-      card.ondrop = async (e) => {
+      card.ondrop = (e) => {
         e.preventDefault();
         const insertBefore = card.classList.contains("drop-insert-before");
         document.querySelectorAll(".outline-item.drop-insert-before, .outline-item.drop-insert-after").forEach((el) => {
           el.classList.remove("drop-insert-before", "drop-insert-after");
         });
         if (this.isReadOnly) return;
-        const fromIdx = parseInt(e.dataTransfer.getData("text/plain"), 10);
+        const fromIdx = parseInt(e.dataTransfer ? e.dataTransfer.getData("text/plain") : "", 10);
         if (isNaN(fromIdx) || fromIdx === item.idx) return;
 
-        if (this.selectedOutlineIdxs.has(fromIdx) && this.selectedOutlineIdxs.size > 1) {
-          if (this.selectedOutlineIdxs.has(item.idx)) return;
-          if (this._syncTimer) await this.syncWithBackend(false);
-          const ta = document.getElementById("inp-batch-sql");
-          const raw = ta ? ta.value : "";
-          const movingGroup = outline.filter((x) => this.selectedOutlineIdxs.has(x.idx));
-          const rest = outline.filter((x) => !this.selectedOutlineIdxs.has(x.idx));
-          const anchorPos = rest.findIndex((x) => x.idx === item.idx);
-          if (anchorPos === -1) return;
-          const insPos = insertBefore ? anchorPos : anchorPos + 1;
-          const merged = [...rest.slice(0, insPos), ...movingGroup, ...rest.slice(insPos)];
-          const newSql = merged
-            .map((it) => raw.slice(it.start_char, it.end_char).trim())
-            .filter(Boolean)
-            .join("\n\n");
-          const newSel = new Set();
-          for (let i = insPos; i < insPos + movingGroup.length; i++) newSel.add(i);
-          this.selectedOutlineIdxs = newSel;
-          this.setCodeText(newSql, true, `🧭 Перемещение группы блоков (${movingGroup.length} шт.)`);
-          await this.syncWithBackend(false);
-          return;
-        }
+        const targetItemIdx = item.idx;
+        setTimeout(async () => {
+          if (this.selectedOutlineIdxs.has(fromIdx) && this.selectedOutlineIdxs.size > 1) {
+            if (this.selectedOutlineIdxs.has(targetItemIdx)) return;
+            if (this._syncTimer) await this.syncWithBackend(false);
+            const ta = document.getElementById("inp-batch-sql");
+            const raw = ta ? ta.value : "";
+            const freshOutline = (App.state && App.state.script_outline) ? App.state.script_outline : outline;
+            const movingGroup = freshOutline.filter((x) => this.selectedOutlineIdxs.has(x.idx));
+            const rest = freshOutline.filter((x) => !this.selectedOutlineIdxs.has(x.idx));
+            const anchorPos = rest.findIndex((x) => x.idx === targetItemIdx);
+            if (anchorPos === -1) return;
+            const insPos = insertBefore ? anchorPos : anchorPos + 1;
+            const merged = [...rest.slice(0, insPos), ...movingGroup, ...rest.slice(insPos)];
+            const newSql = merged
+              .map((it) => raw.slice(it.start_char, it.end_char).trim())
+              .filter(Boolean)
+              .join("\n\n");
+            const newSel = new Set();
+            for (let i = insPos; i < insPos + movingGroup.length; i++) newSel.add(i);
+            this.selectedOutlineIdxs = newSel;
+            this.setCodeText(newSql, true, `🧭 Перемещение группы блоков (${movingGroup.length} шт.)`);
+            await this.syncWithBackend(false);
+            return;
+          }
 
-        let targetIdx = item.idx;
-        if (fromIdx < item.idx && insertBefore) {
-          targetIdx = Math.max(0, item.idx - 1);
-        } else if (fromIdx > item.idx && !insertBefore) {
-          targetIdx = Math.min(outline.length - 1, item.idx + 1);
-        }
-        if (fromIdx === targetIdx) return;
+          let targetIdx = targetItemIdx;
+          if (fromIdx < targetItemIdx && insertBefore) {
+            targetIdx = Math.max(0, targetItemIdx - 1);
+          } else if (fromIdx > targetItemIdx && !insertBefore) {
+            targetIdx = Math.min(outline.length - 1, targetItemIdx + 1);
+          }
+          if (fromIdx === targetIdx) return;
 
-        const res = await App.apiPost("/api/reorder_outline", { from_idx: fromIdx, to_idx: targetIdx });
-        App.state = res;
-        this.setCodeText(res.raw_script_text ? res.raw_script_text : "", true, "🧭 Перестановка блока в Содержании");
-        App.renderAll();
-        if (res.moved_to_idx !== undefined) this.jumpToCodeBlock(res.moved_to_idx);
+          const res = await App.apiPost("/api/reorder_outline", { from_idx: fromIdx, to_idx: targetIdx });
+          App.state = res;
+          this.setCodeText(res.raw_script_text ? res.raw_script_text : "", true, "🧭 Перестановка блока в Содержании");
+          App.renderAll();
+          if (res.moved_to_idx !== undefined) this.jumpToCodeBlock(res.moved_to_idx);
+        }, 0);
       };
       listEl.appendChild(card);
     }

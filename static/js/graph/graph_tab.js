@@ -728,7 +728,7 @@ window.GraphTab = {
       pill.addEventListener("mouseleave", () => this.hidePredHistoryTooltip());
     }
 
-    pill.addEventListener("dragstart", async (e) => {
+    pill.addEventListener("dragstart", (e) => {
       e.stopPropagation();
       this.hidePredHistoryTooltip();
       this.closeQuickFixPopover();
@@ -738,10 +738,13 @@ window.GraphTab = {
       }
       this._isDraggingPred = true;
       this._isCopyDrag = Boolean(e.ctrlKey || e.altKey);
-      const evalMap = await App.apiPost("/api/eval_drop", { pred_id: pred.pred_id });
-      if (evalMap && !evalMap.error && this._isDraggingPred) {
-        this.highlightDropZones(evalMap);
-      }
+      setTimeout(async () => {
+        if (!this._isDraggingPred) return;
+        const evalMap = await App.apiPost("/api/eval_drop", { pred_id: pred.pred_id });
+        if (evalMap && !evalMap.error && this._isDraggingPred) {
+          this.highlightDropZones(evalMap);
+        }
+      }, 0);
     });
     pill.addEventListener("dragend", () => {
       this._isDraggingPred = false;
@@ -886,25 +889,27 @@ window.GraphTab = {
     zoneEl.addEventListener("dragleave", () => {
       this._updateDropZoneCopyVisual(zoneEl, false, true);
     });
-    zoneEl.addEventListener("drop", async (e) => {
+    zoneEl.addEventListener("drop", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const predId = e.dataTransfer.getData("text/plain");
+      const predId = e.dataTransfer ? e.dataTransfer.getData("text/plain") : "";
       const targetZone = zoneEl.dataset.zoneKey;
       const copyMode = Boolean(e.ctrlKey || e.altKey);
       this._isDraggingPred = false;
       this._isCopyDrag = false;
       this.clearDropZones();
       if (!predId || !targetZone) return;
-      const res = await App.apiPost("/api/move_predicate", {
-        pred_id: predId,
-        target_zone: targetZone,
-        copy_mode: copyMode,
-      });
-      this._applyGraphStateResponse(res, {
-        selectedNodeId: targetZone.split("|")[0],
-        showLastLog: true,
-      });
+      setTimeout(async () => {
+        const res = await App.apiPost("/api/move_predicate", {
+          pred_id: predId,
+          target_zone: targetZone,
+          copy_mode: copyMode,
+        });
+        this._applyGraphStateResponse(res, {
+          selectedNodeId: targetZone.split("|")[0],
+          showLastLog: true,
+        });
+      }, 0);
     });
   },
 

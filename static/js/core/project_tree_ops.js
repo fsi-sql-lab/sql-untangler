@@ -214,7 +214,10 @@ Object.assign(window.ProjectSidebar, {
 
   onDragStartProject(e, relPath) {
     e.stopPropagation();
-    e.dataTransfer.setData("text/plain", relPath);
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", relPath);
+    }
     const dz = document.getElementById("proj-root-dropzone");
     if (dz) dz.style.display = "block";
   },
@@ -228,22 +231,35 @@ Object.assign(window.ProjectSidebar, {
     document.querySelectorAll(".proj-tree-row.drag-over").forEach((el) => el.classList.remove("drag-over"));
   },
 
-  async onDropOnProject(e, targetParentRel) {
+  onDropOnProject(e, targetParentRel) {
     e.preventDefault();
     e.stopPropagation();
-    this.onDragEndProject();
-    const srcRel = e.dataTransfer.getData("text/plain");
-    if (!srcRel || srcRel === targetParentRel) return;
-    await this.confirmMoveProject(srcRel, targetParentRel);
+    const srcRel = e.dataTransfer ? e.dataTransfer.getData("text/plain") : "";
+    document.querySelectorAll(".proj-tree-row.drag-over").forEach((el) => el.classList.remove("drag-over"));
+    if (!srcRel || srcRel === targetParentRel) {
+      setTimeout(() => this.onDragEndProject(), 0);
+      return;
+    }
+    setTimeout(() => {
+      this.onDragEndProject();
+      this.confirmMoveProject(srcRel, targetParentRel);
+    }, 0);
   },
 
-  async onDropToRoot(e) {
+  onDropToRoot(e) {
     e.preventDefault();
     e.stopPropagation();
-    this.onDragEndProject();
-    const srcRel = e.dataTransfer.getData("text/plain");
-    if (!srcRel) return;
-    await this.confirmMoveProject(srcRel, "");
+    const srcRel = e.dataTransfer ? e.dataTransfer.getData("text/plain") : "";
+    const dz = document.getElementById("proj-root-dropzone");
+    if (dz) dz.classList.remove("drag-over");
+    if (!srcRel) {
+      setTimeout(() => this.onDragEndProject(), 0);
+      return;
+    }
+    setTimeout(() => {
+      this.onDragEndProject();
+      this.confirmMoveProject(srcRel, "");
+    }, 0);
   },
 
   toggleTopDropdown(e) {

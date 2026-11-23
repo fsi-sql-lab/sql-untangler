@@ -2,7 +2,7 @@
   "name": "04_Стресс_тест_105_узлов",
   "description": "",
   "created_at": "2026-11-17 23:11:12",
-  "updated_at": "2026-11-20 20:37:33",
+  "updated_at": "2026-11-23 15:49:19",
   "dialect": "postgres",
   "fmt_config": {
     "preset": "river",
@@ -15,10 +15,11 @@
     "join_on_align": "under_join",
     "case_style": "staircase",
     "group_order_align": "under_cols",
+    "logic_op_style": "leading",
     "cte_indent": 6,
     "max_line_len": 100
   },
-  "last_action_log": "✅ Скрипт разобран: блоков — 45 (расчётных таблиц: 15).",
+  "last_action_log": "📂 Открыт проект «04_Стресс_тест_105_узлов».",
   "graph": {
     "queries": {
       "int_hub_01": "with h_01_prep_a as (\n      select a.entity_id,\n             a.parent_key,\n             a.amount_01 + b.amount_02 as pair_sum,\n             a.status\n        from stg_core_01 as a\n       inner join stg_core_02 as b\n               on a.parent_key = b.entity_id\n       where a.status = 'active'\n  ),\n     h_01_prep_b as (\n      select c.entity_id, c.amount_05 as aux_val, p.amount_09 as upstream_val\n        from stg_core_05 as c\n       inner join stg_core_09 as p\n               on c.entity_id = p.entity_id\n       where c.status = 'active'\n  ),\n     h_01_merged as (\n      select pa.entity_id,\n             pa.pair_sum + pb.aux_val + pb.upstream_val as hub_val,\n             pa.status\n        from h_01_prep_a as pa\n       inner join h_01_prep_b as pb\n               on pa.entity_id = pb.entity_id\n  )\nselect m.entity_id, m.hub_val, m.status\n  from h_01_merged as m\n where m.hub_val > 0",
@@ -125,7 +126,7 @@
     "graph_history": []
   },
   "ui_state": {
-    "active_tab": "task",
+    "active_tab": "graph",
     "is_readonly": true,
     "selected_node_id": "mart_omni_05",
     "layout_dir": "LR",

@@ -23,6 +23,7 @@
   --str-color: #15803d;
   --num-color: #b45309;
   --com-color: #94a3b8;
+  --editor-overlay-bg: rgba(255, 255, 255, 0.001);
 }
 
 :root[data-theme="dark"] {
@@ -49,6 +50,7 @@
   --str-color: #4ade80;
   --num-color: #facc15;
   --com-color: #64748b;
+  --editor-overlay-bg: rgba(15, 23, 42, 0.001);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -129,7 +131,7 @@ button.btn-danger { color: var(--red); }
 .code-editor-container { position: relative; flex: 1; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-code); overflow: hidden; }
 .sql-backdrop, .sql-textarea-overlay { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 12px; font-family: Consolas, "JetBrains Mono", "Courier New", monospace; font-size: 13px; line-height: 20px; tab-size: 4; white-space: pre; overflow: auto; border: none; }
 .sql-backdrop { pointer-events: none; color: var(--text-main); z-index: 1; }
-.sql-textarea-overlay { z-index: 2; color: transparent; background: transparent; caret-color: var(--text-main); resize: none; outline: none; }
+.sql-textarea-overlay { z-index: 2; color: transparent; background: var(--editor-overlay-bg); caret-color: var(--text-main); resize: none; outline: none; }
 .sql-textarea-overlay::selection { background: rgba(2, 132, 199, 0.32); color: transparent; }
 
 .hl-kw { color: var(--kw-color); font-weight: 700; }
