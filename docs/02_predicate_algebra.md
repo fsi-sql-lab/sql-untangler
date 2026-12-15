@@ -15,21 +15,29 @@
 
 Перенос предиката $p$ из исходной позиции $A$ в целевую позицию $B$ называется **семантически эквивалентным в строгом смысле**, если на **любом** допустимом наборе входных данных $\mathcal{D}$ результат целевой витрины $M$ не изменяется:
 
-$$\forall \mathcal{D}: \quad M_A(\mathcal{D}) \equiv M_B(\mathcal{D})$$
+$$
+\forall \mathcal{D}: \quad M_A(\mathcal{D}) \equiv M_B(\mathcal{D})
+$$
 
 ### 1.1. Коммутативность фильтрации и проекции (проброс сквозь `CTE`)
-Если узел $v$ читает данные из `CTE` $u = \pi_L(R)$, и все атрибуты предиката $p$ присутствуют в выходном списке проекции $L$, то фильтр коммутирует с проекцией (с заменой внешних имён колонок на внутренние выражения $\mathcal{R}_{v \to u}(p)$):
+Если узел $v$ читает данные из `CTE` $u = \pi_L(R)$, и все атрибуты предиката $p$ присутствуют в выходном списке проекции $L$, то фильтр коммутирует с проекцией (с заменой внешних имён колонок на внутренние выражения $\mathcal{R}_{v \to u}(p)$ ):
 
-$$\sigma_p(\pi_L(R)) \equiv \pi_L(\sigma_{\mathcal{R}_{v \to u}(p)}(R))$$
+$$
+\sigma_p(\pi_L(R)) \equiv \pi_L(\sigma_{\mathcal{R}_{v \to u}(p)}(R))
+$$
 
 ### 1.2. Эквивалентность `ON` и `WHERE` для `INNER JOIN`
 Для внутреннего соединения (`INNER JOIN`) конъюнкция условия в секции `ON` и фильтрация результата в секции `WHERE` математически тождественны:
 
-$$\sigma_p(R \bowtie_{\theta} S) \equiv R \bowtie_{\theta \land p} S$$
+$$
+\sigma_p(R \bowtie_{\theta} S) \equiv R \bowtie_{\theta \land p} S
+$$
 
 Если при этом предикат $p$ зависит только от атрибутов одного источника ($\text{Attr}(p) \subseteq \text{Attr}(R)$), он может быть протолкнут (`Pushdown`) внутрь источника $R$ до выполнения соединения:
 
-$$\sigma_p(R \bowtie_{\theta} S) \equiv (\sigma_p(R)) \bowtie_{\theta} S$$
+$$
+\sigma_p(R \bowtie_{\theta} S) \equiv (\sigma_p(R)) \bowtie_{\theta} S
+$$
 
 ---
 
@@ -41,12 +49,16 @@ $$\sigma_p(R \bowtie_{\theta} S) \equiv (\sigma_p(R)) \bowtie_{\theta} S$$
 * **Между `WHERE` и предком $R$ (`🟢 SAFE`):**
   Фильтрация левой таблицы после `LEFT JOIN` эквивалентна фильтрации левой таблицы до `LEFT JOIN`:
 
-  $$\sigma_p(R \bowtie^{\text{L}}_{\theta} S) \equiv (\sigma_p(R)) \bowtie^{\text{L}}_{\theta} S$$
+$$
+\sigma_p(R \bowtie^{\text{L}}_{\theta} S) \equiv (\sigma_p(R)) \bowtie^{\text{L}}_{\theta} S
+$$
 
 * **Ловушка переноса левого фильтра внутрь `ON LEFT JOIN` (`🟡 WARNING`):**
   Перенос условия по левой таблице $R$ из `WHERE` внутрь секции `ON` левого соединения **меняет семантику запроса**:
 
-  $$\sigma_p(R \bowtie^{\text{L}}_{\theta} S) \not\equiv R \bowtie^{\text{L}}_{\theta \land p} S$$
+$$
+\sigma_p(R \bowtie^{\text{L}}_{\theta} S) \not\equiv R \bowtie^{\text{L}}_{\theta \land p} S
+$$
 
   В выражении $R \bowtie^{\text{L}}_{\theta \land p} S$ строки левой таблицы $R$, не удовлетворяющие условию $p$, **не удаляются из выборки** — они остаются в результате с заполненными `NULL` полями правой таблицы $S$.
 
@@ -54,12 +66,16 @@ $$\sigma_p(R \bowtie_{\theta} S) \equiv (\sigma_p(R)) \bowtie_{\theta} S$$
 * **Между `ON LEFT JOIN` и предком $S$ (`🟢 SAFE`):**
   Фильтрация правой таблицы внутри секции `ON` левого соединения эквивалентна предварительной фильтрации источника $S$ до соединения (при условии, что в `ON` нет `OR` с левой таблицей):
 
-  $$R \bowtie^{\text{L}}_{\theta \land p} S \equiv R \bowtie^{\text{L}}_{\theta} (\sigma_p(S))$$
+$$
+R \bowtie^{\text{L}}_{\theta \land p} S \equiv R \bowtie^{\text{L}}_{\theta} (\sigma_p(S))
+$$
 
 * **Ловушка выноса правого фильтра в `WHERE` (`🟡 WARNING` — «Убийство `LEFT JOIN`»):**
   Если предикат $p(S)$ является строгим (отвергает `NULL`, т.е. $p(\text{NULL}) = \text{FALSE/UNKNOWN}$, например `s.status = 'ACTIVE'`), то его вынос из `ON` в `WHERE` уничтожает все несовпавшие строки левой таблицы и **вырождает `LEFT JOIN` в `INNER JOIN`**:
 
-  $$\sigma_p(R \bowtie^{\text{L}}_{\theta} S) \equiv \sigma_p(R \bowtie_{\theta} S)$$
+$$
+\sigma_p(R \bowtie^{\text{L}}_{\theta} S) \equiv \sigma_p(R \bowtie_{\theta} S)
+$$
 
 ---
 
@@ -132,7 +148,7 @@ $$
 1. **Контур 1 (Априорный — до отпускания кнопки мыши):**
    Статический анализатор реляционной алгебры мгновенно подсвечивает целевые слоты на графе цветами `🟢 SAFE`, `🟡 WARNING`, `🔴 FORBIDDEN` и выводит теоретическое объяснение риска во всплывающей подсказке.
 2. **Контур 2 (Апостериорный — в момент применения переноса):**
-   Движок выполняет пересчёт графа в локальной in-memory СУБД `DuckDB` и сравнивает снимки всех таблиц до ($\mathcal{S}_{\text{prev}}$) и после ($\mathcal{S}_{\text{curr}}$) переноса по двум критериям:
+   Движок выполняет пересчёт графа в локальной in-memory СУБД `DuckDB` и сравнивает снимки всех таблиц до $(\mathcal{S}_{\text{prev}})$ и после $(\mathcal{S}_{\text{curr}})$ переноса по двум критериям:
    * Совпадение мощности множества строк: $|M_{\text{prev}}| \stackrel{?}{=} |M_{\text{curr}}|$;
    * Построчное и поячеечное совпадение мультимножеств кортежей: $M_{\text{prev}} \stackrel{?}{\equiv} M_{\text{curr}}$.
 
